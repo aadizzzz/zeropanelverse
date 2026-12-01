@@ -23,6 +23,11 @@ html {
   color-scheme: dark;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
 body {
   background-color: var(--color-ink);
   color: var(--color-paper);

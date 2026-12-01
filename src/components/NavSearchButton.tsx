@@ -41,7 +41,7 @@ export function NavSearchButton({ isLoggedIn = false }: { isLoggedIn?: boolean }
         title="Search titles, anime, manga, and panelists (Ctrl+K or /)"
       >
         <Search size={13} className="text-mute group-hover:text-paper" aria-hidden="true" />
-        <span className="mono">Search</span>
+        <span className="mono hidden min-[420px]:inline">Search</span>
         <kbd className="mono hidden rounded border border-line bg-white/5 px-1.5 py-0.5 text-[8px] text-mute group-hover:border-paper/40 group-hover:text-paper sm:inline-block">
           {isMac ? "⌘K" : "Ctrl+K"}
         </kbd>

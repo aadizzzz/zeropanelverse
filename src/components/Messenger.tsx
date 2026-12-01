@@ -1111,7 +1111,8 @@ export function Messenger({
     document.body.classList.add("messenger-chat-active");
     document.documentElement.classList.add("messenger-chat-active");
 
-    const mq = window.matchMedia("(max-width: 1023px)");
+    const mq = window.matchMedia("(max-width: 767px)");
+    let settleTimer: number | undefined;
     const syncViewport = () => {
       if (!mq.matches) {
         setMobileViewportBox(null);
@@ -1121,7 +1122,7 @@ export function Messenger({
       if (vv) {
         setMobileViewportBox({
           top: Math.max(0, Math.round(vv.offsetTop)),
-          height: Math.max(260, Math.round(vv.height)),
+          height: Math.max(240, Math.round(vv.height)),
         });
       } else {
         setMobileViewportBox({
@@ -1132,19 +1133,26 @@ export function Messenger({
       requestAnimationFrame(() => scrollToBottom(false, false));
     };
 
+    const handleViewportChange = () => {
+      syncViewport();
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(syncViewport, 120);
+    };
+
     const initRaf = requestAnimationFrame(syncViewport);
     const vv = window.visualViewport;
-    vv?.addEventListener("resize", syncViewport);
-    vv?.addEventListener("scroll", syncViewport);
-    window.addEventListener("resize", syncViewport);
+    vv?.addEventListener("resize", handleViewportChange);
+    vv?.addEventListener("scroll", handleViewportChange);
+    window.addEventListener("resize", handleViewportChange);
 
     return () => {
       cancelAnimationFrame(initRaf);
+      window.clearTimeout(settleTimer);
       document.body.classList.remove("messenger-chat-active");
       document.documentElement.classList.remove("messenger-chat-active");
-      vv?.removeEventListener("resize", syncViewport);
-      vv?.removeEventListener("scroll", syncViewport);
-      window.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("resize", handleViewportChange);
+      vv?.removeEventListener("scroll", handleViewportChange);
+      window.removeEventListener("resize", handleViewportChange);
     };
   }, [isChatOpenOnMobile, scrollToBottom]);
 
@@ -1472,7 +1480,7 @@ export function Messenger({
           {activePartner ? (
             <>
               {/* Chat Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-line px-3 py-2.5 sm:px-5 sm:py-3 bg-ink/95 backdrop-blur-md">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-line px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top,0.625rem))] md:px-5 md:py-3 bg-ink/95 backdrop-blur-md">
                 <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                   <button
                     type="button"
@@ -1747,7 +1755,7 @@ export function Messenger({
                     : "You cannot send messages to this user."}
                 </div>
               ) : (
-                <div className="shrink-0 border-t border-line bg-black/85 backdrop-blur-md p-2.5 sm:p-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0.625rem))]">
+                <div className="shrink-0 border-t border-line bg-black/85 backdrop-blur-md p-2.5 sm:p-3.5 pb-2 md:pb-3.5">
                 <form onSubmit={handleSendMessage} className="flex items-end gap-2">
                   <button
                     type="button"
