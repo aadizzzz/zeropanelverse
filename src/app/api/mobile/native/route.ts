@@ -56,7 +56,7 @@ export async function POST(request: Request) {
       case "login": return json(await actions.loginAction(prev,form));
       case "signup": return json(await actions.signupAction(prev,form));
       case "verify": return json(await actions.verifyEmailOtpAction(prev,form));
-      case "resend": return json(await actions.resendVerificationOtpAction(prev,form));
+      case "resend": return json(await actions.resendVerificationOtpAction(String(body.email)));
       case "logout": await actions.logoutAction(); return json({ok:true});
       case "profile": return json(await actions.updateProfileAction(prev,form));
       case "watchlist": return json(await actions.watchlistAction(Number(body.titleId),String(body.status)));
