@@ -2,6 +2,8 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useState } from "react";
+import { Lightbulb, Users, X } from "lucide-react";
+import { PictureFrameIcon } from "@/components/icons/ZeroIcons";
 
 export type LibraryQuery = {
   q: string;
@@ -110,7 +112,10 @@ export function LibraryFilters({
               : "border border-line bg-white/[0.02] text-dim hover:border-paper/40 hover:text-paper"
           }`}
         >
-          <span>👥 Panelists & Users</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Users size={12} aria-hidden="true" />
+            <span>Panelists &amp; Users</span>
+          </span>
           <span
             className={`rounded-full px-1.5 py-0.2 text-[9px] ${
               activeTab === "users" ? "bg-ink text-paper" : "bg-white/10 text-paper"
@@ -129,7 +134,10 @@ export function LibraryFilters({
               : "border border-line bg-white/[0.02] text-dim hover:border-paper/40 hover:text-paper"
           }`}
         >
-          <span>🎬 Titles</span>
+          <span className="inline-flex items-center gap-1.5">
+            <PictureFrameIcon size={12} />
+            <span>Titles</span>
+          </span>
           <span
             className={`rounded-full px-1.5 py-0.2 text-[9px] ${
               activeTab === "titles" ? "bg-ink text-paper" : "bg-white/10 text-paper"
@@ -203,10 +211,11 @@ export function LibraryFilters({
                 setSearchInput("");
                 update("q", "");
               }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-mute hover:text-paper"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-mute hover:text-paper"
               title="Clear search"
+              aria-label="Clear search"
             >
-              ✕
+              <X size={13} aria-hidden="true" />
             </button>
           ) : null}
         </div>
@@ -305,8 +314,9 @@ export function LibraryFilters({
 
       {/* Helper text & Reset link */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[9px] text-mute">
-        <span>
-          💡 Tip: Type a name or @username to discover panelists, follow them, and read their reviews.
+        <span className="inline-flex items-center gap-1.5">
+          <Lightbulb size={12} className="shrink-0" aria-hidden="true" />
+          <span>Tip: Type a name or @username to discover panelists, follow them, and read their reviews.</span>
         </span>
         <button
           type="button"

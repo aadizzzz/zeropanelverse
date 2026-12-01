@@ -4,6 +4,8 @@ import { titles, users } from "@/db/schema";
 import { seedTitles } from "@/lib/seed-data";
 import { SITE_URL } from "@/lib/seo";
 
+export const dynamic = "force-dynamic";
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
 

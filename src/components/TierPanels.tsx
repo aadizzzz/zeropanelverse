@@ -2,6 +2,18 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  Clock,
+  Eye,
+  Layers,
+  Lightbulb,
+  Lock,
+  Target,
+  Users,
+} from "lucide-react";
 import type { ExperienceLevel, SpoilerMode, TitleFormat, TitleTiers } from "@/db/schema";
 import { setLensAction } from "@/lib/actions";
 import { LEVEL_NAMES, SPOILER_NAMES, canSee, type Lens } from "@/lib/lens-shared";
@@ -61,11 +73,11 @@ export function TierPanels({
 
   // Beginner Convincing Reasons generator based on title data
   const defaultReasonsToWatch = [
-    `⚡ High-Stakes Hook: Captivates within the first 20 minutes — no waiting 10 episodes for the action to start.`,
-    `🎨 Visual & Audio Spectacle: World-class production values with cinematic direction and goosebump-inducing musical themes.`,
-    `🧠 Accessible Yet Rewarding: Deep emotional stakes with zero confusing lore homework required.`,
-    `🛡️ Zero Filler Pacing: Every episode drives the central narrative forward without unnecessary fluff.`,
-    `🔥 Unforgettable Cast: Characters with compelling motivations that you will immediately root for.`,
+    `High-Stakes Hook: Captivates within the first 20 minutes — no waiting 10 episodes for the action to start.`,
+    `Visual & Audio Spectacle: World-class production values with cinematic direction and memorable musical themes.`,
+    `Accessible Yet Rewarding: Deep emotional stakes with zero confusing lore homework required.`,
+    `Zero Filler Pacing: Every episode drives the central narrative forward without unnecessary fluff.`,
+    `Unforgettable Cast: Characters with compelling motivations that you will immediately root for.`,
   ];
   const reasonsToWatch = info.reasonsToWatch && info.reasonsToWatch.length > 0
     ? info.reasonsToWatch
@@ -92,7 +104,11 @@ export function TierPanels({
               <div className="flex items-center justify-between gap-1">
                 <span className="display flex items-center gap-2 text-sm font-bold">
                   {tab.label}
-                  {open ? null : <span className="mono text-[8px] opacity-70">🔒 locked</span>}
+                  {open ? null : (
+                    <span className="mono inline-flex items-center gap-1 text-[8px] opacity-70">
+                      <Lock size={10} aria-hidden="true" /> locked
+                    </span>
+                  )}
                 </span>
                 <span
                   className={`mono rounded px-1.5 py-0.5 text-[8px] uppercase tracking-wider ${
@@ -162,8 +178,9 @@ export function TierPanels({
 
             {/* 5 Reasons to Watch / Read */}
             <div>
-              <div className="mono mb-3 text-[9px] uppercase tracking-wider text-mute">
-                💡 5 Convincing Reasons to Start {format === "manga" ? "Reading" : "Watching"}
+              <div className="mono mb-3 flex items-center gap-1.5 text-[9px] uppercase tracking-wider text-mute">
+                <Lightbulb size={12} aria-hidden="true" />
+                <span>5 Convincing Reasons to Start {format === "manga" ? "Reading" : "Watching"}</span>
               </div>
               <div className="space-y-2.5">
                 {reasonsToWatch.map((reason, idx) => (
@@ -191,10 +208,14 @@ export function TierPanels({
           <div className="flex flex-col gap-5 border-line lg:border-l lg:pl-8">
             {/* Starting Plan */}
             <div className="rounded-lg border border-line bg-black/40 p-4">
-              <div className="mono mb-1.5 text-[9px] text-mute uppercase">🎯 Recommended Entry Point</div>
+              <div className="mono mb-1.5 flex items-center gap-1.5 text-[9px] text-mute uppercase">
+                <Target size={12} aria-hidden="true" />
+                <span>Recommended Entry Point</span>
+              </div>
               <p className="text-[13.5px] font-medium text-paper">{info.startHere}</p>
-              <div className="mono mt-3 rounded bg-white/5 p-2 text-[9px] text-dim">
-                ✓ No spin-off homework required. Just begin with the main adaptation.
+              <div className="mono mt-3 flex items-center gap-1.5 rounded bg-white/5 p-2 text-[9px] text-dim">
+                <Check size={11} className="shrink-0" aria-hidden="true" />
+                <span>No spin-off homework required. Just begin with the main adaptation.</span>
               </div>
             </div>
 
@@ -223,8 +244,8 @@ export function TierPanels({
                 <span className="mono block text-[9px] text-emerald-400 uppercase">Spoiler Level</span>
                 <span className="text-xs font-semibold text-paper">100% Spoiler-Free Guide</span>
               </div>
-              <span className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-xs text-emerald-300">
-                Safe ✓
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-xs text-emerald-300">
+                Safe <Check size={11} aria-hidden="true" />
               </span>
             </div>
 
@@ -234,7 +255,7 @@ export function TierPanels({
               <ul className="space-y-1.5 text-xs text-dim">
                 {info.prerequisites.length === 0 ? (
                   <li className="flex items-center gap-2 text-paper">
-                    <span>✓</span> <span>None! Jump straight into episode / chapter 1.</span>
+                    <Check size={12} aria-hidden="true" /> <span>None! Jump straight into episode / chapter 1.</span>
                   </li>
                 ) : (
                   info.prerequisites.map((p) => (
@@ -268,7 +289,8 @@ export function TierPanels({
             {/* Character Focus & Cast Dynamics */}
             <div className="rounded-xl border border-line bg-black/40 p-5">
               <div className="mono mb-3 flex items-center gap-2 text-[9px] uppercase tracking-wider text-sky-300">
-                <span>🎭 Character Spotlight & Chemistry</span>
+                <Users size={12} aria-hidden="true" />
+                <span>Character Spotlight &amp; Chemistry</span>
               </div>
               <p className="text-[13.5px] leading-relaxed text-dim">
                 {info.characterFocus ||
@@ -288,8 +310,9 @@ export function TierPanels({
 
             {/* Arc Pacing & Adaptation Notes */}
             <div className="rounded-xl border border-line bg-black/40 p-5">
-              <div className="mono mb-3 text-[9px] uppercase tracking-wider text-sky-300">
-                ⏱️ Pacing & Adaptation Rhythm
+              <div className="mono mb-3 flex items-center gap-1.5 text-[9px] uppercase tracking-wider text-sky-300">
+                <Clock size={12} aria-hidden="true" />
+                <span>Pacing &amp; Adaptation Rhythm</span>
               </div>
               <p className="text-[13.5px] leading-relaxed text-dim">
                 {info.pacingNotes || info.deepDive}
@@ -332,8 +355,8 @@ export function TierPanels({
                 <span className="mono block text-[9px] text-sky-400 uppercase">Spoiler Load</span>
                 <span className="text-xs font-semibold text-paper">Mild Discussion Spoilers</span>
               </div>
-              <span className="rounded-full bg-sky-500/20 px-2.5 py-1 text-xs text-sky-300">
-                Mild 👁️
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-xs text-sky-300">
+                Mild <Eye size={12} aria-hidden="true" />
               </span>
             </div>
 
@@ -364,8 +387,9 @@ export function TierPanels({
 
             {/* Thematic Thesis & Authorial Intent */}
             <div className="rounded-xl border border-line bg-black/40 p-5">
-              <div className="mono mb-3 text-[9px] uppercase tracking-wider text-amber-300">
-                🔬 Philosophical Thesis & Deconstruction
+              <div className="mono mb-3 flex items-center gap-1.5 text-[9px] uppercase tracking-wider text-amber-300">
+                <Brain size={12} aria-hidden="true" />
+                <span>Philosophical Thesis &amp; Deconstruction</span>
               </div>
               <p className="text-[13.5px] leading-relaxed text-dim">
                 {info.thematicThesis || info.deepDive}
@@ -382,8 +406,9 @@ export function TierPanels({
 
             {/* Sakuga, Paneling & Visual Craft */}
             <div className="rounded-xl border border-line bg-black/40 p-5">
-              <div className="mono mb-3 text-[9px] uppercase tracking-wider text-amber-300">
-                📐 Paneling Composition & Sakuga Direction
+              <div className="mono mb-3 flex items-center gap-1.5 text-[9px] uppercase tracking-wider text-amber-300">
+                <Layers size={12} aria-hidden="true" />
+                <span>Paneling Composition &amp; Sakuga Direction</span>
               </div>
               <p className="text-[13.5px] leading-relaxed text-dim">
                 {info.sakugaAndPaneling ||
@@ -394,7 +419,8 @@ export function TierPanels({
             {/* Uncensored Ending & Lore Climax (Full Spoilers Open) */}
             <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-5">
               <div className="mono mb-2 flex items-center gap-2 text-[9px] uppercase tracking-wider text-red-400">
-                <span>⚠️ Uncensored Lore & Climax Dissection (Full Spoilers Open)</span>
+                <AlertTriangle size={12} aria-hidden="true" />
+                <span>Uncensored Lore &amp; Climax Dissection (Full Spoilers Open)</span>
               </div>
               <p className="text-[13.5px] leading-relaxed text-dim">
                 {info.uncensoredLore ||

@@ -92,11 +92,9 @@ function OtpVerificationCard({
       <form action={verifySubmit} className="flex flex-col gap-4">
         <input type="hidden" name="email" value={email} />
         {profile ? (
-          <>
-            <input type="hidden" name="username" value={profile.username} />
-            <input type="hidden" name="displayName" value={profile.displayName} />
-            <input type="hidden" name="experienceLevel" value={profile.experienceLevel} />
-          </>
+          <div className="mono border border-line bg-ink-raise px-3 py-2 text-[9.5px] text-dim">
+            Claiming handle <span className="text-paper">@{profile.username}</span> ({profile.displayName})
+          </div>
         ) : null}
 
         <div>

@@ -5,12 +5,12 @@ import { db } from "@/db";
 import { follows, panels, titles, users, watchlist, type ExperienceLevel } from "@/db/schema";
 import { ensureSeeded } from "@/lib/db-init";
 import { LEVEL_LABELS, getCurrentUser } from "@/lib/auth";
-import { getSignedStorageUrl } from "@/lib/storage";
+import { avatarUrlForUser } from "@/lib/storage";
 import { ProfileHeaderActions } from "@/components/ProfileFollowButton";
 import { ProfileFeedTabs } from "@/components/ProfileFeedTabs";
 
 import type { Metadata } from "next";
-import { SITE_URL, generateProfileSchema, generateBreadcrumbSchema } from "@/lib/seo";
+import { SITE_URL, generateProfileSchema, generateBreadcrumbSchema, safeJsonLd } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
 
@@ -238,7 +238,7 @@ export default async function PublicProfilePage({
 
   const isOwnProfile = currentUser ? currentUser.id === profile.id : false;
   const profileAvatarUrl = profile?.avatarKey
-    ? await getSignedStorageUrl(profile.avatarKey)
+    ? avatarUrlForUser(profile.username, profile.avatarKey)
     : null;
   const profileSchema = generateProfileSchema(profile);
   const breadcrumbSchema = generateBreadcrumbSchema([
@@ -251,11 +251,11 @@ export default async function PublicProfilePage({
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(profileSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(profileSchema) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema) }}
       />
       {/* ================= Profile Banner & Info ================= */}
       <section className="panel grain relative overflow-hidden p-6 sm:p-10">

@@ -3,6 +3,8 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Check, Star } from "lucide-react";
+import { DmPlaneIcon } from "@/components/icons/ZeroIcons";
 import { followUserAction } from "@/lib/actions";
 import type { ExperienceLevel } from "@/db/schema";
 
@@ -127,19 +129,26 @@ export function UserSearchResultCard({
                 title={`Direct message @${user.username}`}
               >
                 <span>Message</span>
-                <span>✈️</span>
+                <DmPlaneIcon size={11} />
               </Link>
               <button
                 type="button"
                 disabled={pending}
                 onClick={handleFollowToggle}
-                className={`mono rounded px-2.5 py-1 text-[9.5px] font-semibold transition-all ${
+                className={`mono inline-flex items-center gap-1 rounded px-2.5 py-1 text-[9.5px] font-semibold transition-all ${
                   following
                     ? "border border-line bg-transparent text-dim hover:border-red-400 hover:text-red-400"
                     : "border border-line text-paper hover:border-paper"
                 }`}
               >
-                {following ? "Following ✓" : "+ Follow"}
+                {following ? (
+                  <>
+                    <span>Following</span>
+                    <Check size={10} aria-hidden="true" />
+                  </>
+                ) : (
+                  "+ Follow"
+                )}
               </button>
             </>
           ) : (
@@ -216,8 +225,9 @@ export function UserSearchResultCard({
           <div className="mt-4 rounded border border-line bg-white/[0.02] p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="mono text-[8.5px] text-mute">Latest review</span>
-              <span className="mono text-[9px] font-bold text-amber-400">
-                ★ {user.latestReview.rating}/10
+              <span className="mono inline-flex items-center gap-1 text-[9px] font-bold text-amber-400">
+                <Star size={10} className="fill-current" aria-hidden="true" />
+                {user.latestReview.rating}/10
               </span>
             </div>
             <Link
@@ -245,13 +255,20 @@ export function UserSearchResultCard({
               type="button"
               disabled={pending}
               onClick={handleFollowToggle}
-              className={`mono rounded px-3.5 py-1.5 text-[10px] font-semibold transition-all ${
+              className={`mono inline-flex items-center gap-1 rounded px-3.5 py-1.5 text-[10px] font-semibold transition-all ${
                 following
                   ? "border border-line bg-transparent text-dim hover:border-red-400 hover:text-red-400"
                   : "bg-paper text-ink hover:opacity-85 shadow"
               }`}
             >
-              {following ? "Following ✓" : "+ Follow"}
+              {following ? (
+                <>
+                  <span>Following</span>
+                  <Check size={11} aria-hidden="true" />
+                </>
+              ) : (
+                "+ Follow"
+              )}
             </button>
           ) : (
             <Link
@@ -269,7 +286,7 @@ export function UserSearchResultCard({
               className="mono flex items-center gap-1.5 rounded border border-paper/30 bg-paper/10 px-3.5 py-1.5 text-[10px] font-semibold text-paper transition-all hover:border-paper hover:bg-paper hover:text-ink"
             >
               <span>Message</span>
-              <span>✈️</span>
+              <DmPlaneIcon size={12} />
             </Link>
           ) : null}
         </div>

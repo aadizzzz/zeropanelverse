@@ -9,8 +9,7 @@ if (!match) {
 }
 
 const pool = new pg.Pool({
-  connectionString: match[1],
-  ssl: { rejectUnauthorized: false },
+  connectionString: match[1].replace("sslmode=require", "sslmode=verify-full"),
 });
 
 const GENRE_ACCENTS = {

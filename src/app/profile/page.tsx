@@ -139,7 +139,7 @@ export default async function ProfilePage() {
       </section>
 
       <div className="mt-10 grid gap-10 lg:grid-cols-[1fr_360px]">
-        <div className="flex flex-col gap-12">
+        <div className="min-w-0 flex flex-col gap-12">
           {/* list */}
           <section>
             <div className="flex flex-wrap items-end justify-between gap-3">

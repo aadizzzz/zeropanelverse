@@ -1,3 +1,4 @@
+import { cache } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { and, asc, desc, eq, ne, or, sql } from "drizzle-orm";
@@ -27,10 +28,18 @@ import { FranchiseTree, type TreeNodeData } from "@/components/FranchiseTree";
 import type { Metadata } from "next";
 import { seedTitles, seedPanels } from "@/lib/seed-data";
 import { seedNodes, seedOpenPanels } from "@/lib/seed-franchise";
-import { SITE_URL, generateTitleSchema, generateBreadcrumbSchema } from "@/lib/seo";
+import { SITE_URL, generateTitleSchema, generateBreadcrumbSchema, safeJsonLd } from "@/lib/seo";
 import { fetchAniListByQuery, cacheAniListTitle } from "@/lib/anilist";
 
 export const dynamic = "force-dynamic";
+
+const resolveLocalTitle = cache(async (slug: string) => {
+  try {
+    const rows = await db.select().from(titles).where(eq(titles.slug, slug)).limit(1);
+    if (rows[0]) return rows[0];
+  } catch {}
+  return seedTitles.find((t) => t.slug === slug) ?? null;
+});
 
 export async function generateMetadata({
   params,
@@ -38,25 +47,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  let title: any = null;
-  try {
-    const rows = await db.select().from(titles).where(eq(titles.slug, slug)).limit(1);
-    title = rows[0] ?? null;
-  } catch {}
-  if (!title) {
-    title = seedTitles.find((t) => t.slug === slug);
-  }
-
-  // Dynamic lookup via AniList if not in seed data
-  if (!title) {
-    try {
-      const cleanSearch = slug.replace(/-\d+$/, "").replace(/-/g, " ");
-      const anilistMedia = await fetchAniListByQuery(cleanSearch);
-      if (anilistMedia) {
-        title = await cacheAniListTitle(anilistMedia);
-      }
-    } catch {}
-  }
+  const title = await resolveLocalTitle(slug);
 
   if (!title) {
     return {
@@ -70,7 +61,8 @@ export async function generateMetadata({
   const pageTitle = `${title.name} (${title.year}) — Watch Order, Guide & Review`;
   const cleanDescription = (title.synopsis || "").slice(0, 155).trim() + "...";
   const canonicalUrl = `${SITE_URL}/title/${slug}`;
-  const posterUrl = title.posterUrl || `${SITE_URL}/posters/${slug}.jpg`;
+  const rawPoster = (title as { posterUrl?: string | null }).posterUrl;
+  const posterUrl = rawPoster || `${SITE_URL}/posters/${slug}.jpg`;
   const keywords = [
     title.name,
     title.altName,
@@ -426,11 +418,11 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
       {/* Schema.org Rich Snippet Structured Data for Google Search */}
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(titleSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(titleSchema) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema) }}
       />
 
       {/* ---------------- cinematic header ---------------- */}
@@ -453,7 +445,7 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
             className="w-full max-w-[300px] aspect-[3/4]"
           />
 
-          <div className="flex flex-col gap-6">
+          <div className="min-w-0 flex flex-col gap-6">
             <div className="mono flex flex-wrap items-center gap-3 text-[9px] text-mute">
               <Link href="/library" className="hover:text-paper">
                 archive
@@ -577,18 +569,18 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
                   {guardedTiers.beginner.whyItClicks}
                 </p>
                 <div className="mono mt-3 flex flex-wrap items-center gap-2 text-[9px] text-emerald-300">
-                  <span>✓ 100% spoiler-safe</span>
+                  <span>100% spoiler-safe</span>
                   <span>·</span>
-                  <span>✓ Zero lore homework needed</span>
+                  <span>Zero lore homework needed</span>
                   <span>·</span>
-                  <span>✓ High bingeability</span>
+                  <span>High bingeability</span>
                 </div>
               </div>
             ) : lens.level === "mediocre" ? (
               <div className="mt-6 rounded-xl border border-sky-500/30 bg-sky-500/5 p-4 sm:p-5">
                 <div className="mono mb-1.5 flex items-center gap-2 text-[9px] uppercase tracking-wider text-sky-400">
                   <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
-                  <span>Mediocre Briefing · Character Dynamics & Adaptation Pacing</span>
+                  <span>Mediocre Briefing · Character Dynamics &amp; Adaptation Pacing</span>
                 </div>
                 <h4 className="display text-base font-bold text-paper">
                   {guardedTiers.mediocre.summary || "Strong cast chemistry, high stakes, and consistent adaptation quality."}
@@ -597,18 +589,18 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
                   {guardedTiers.mediocre.whyItClicks}
                 </p>
                 <div className="mono mt-3 flex flex-wrap items-center gap-2 text-[9px] text-sky-300">
-                  <span>🎭 Layered ensemble cast</span>
+                  <span>Layered ensemble cast</span>
                   <span>·</span>
-                  <span>⏱️ Solid middle-arc momentum</span>
+                  <span>Solid middle-arc momentum</span>
                   <span>·</span>
-                  <span>👁️ Mild discussion spoilers</span>
+                  <span>Mild discussion spoilers</span>
                 </div>
               </div>
             ) : (
               <div className="mt-6 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 sm:p-5">
                 <div className="mono mb-1.5 flex items-center gap-2 text-[9px] uppercase tracking-wider text-amber-400">
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-                  <span>Elite Deconstruction · Authorial Intent & Lore Subtext</span>
+                  <span>Elite Deconstruction · Authorial Intent &amp; Lore Subtext</span>
                 </div>
                 <h4 className="display text-base font-bold text-paper">
                   {guardedTiers.elite.summary || "Philosophical deconstruction and uncompromising narrative consequences."}
@@ -617,11 +609,11 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
                   {guardedTiers.elite.whyItClicks}
                 </p>
                 <div className="mono mt-3 flex flex-wrap items-center gap-2 text-[9px] text-amber-300">
-                  <span>📐 Paneling & sakuga direction</span>
+                  <span>Paneling &amp; sakuga direction</span>
                   <span>·</span>
-                  <span>🔬 Thematic deconstruction</span>
+                  <span>Thematic deconstruction</span>
                   <span>·</span>
-                  <span>⚠️ Uncensored lore & ending open</span>
+                  <span>Uncensored lore &amp; ending open</span>
                 </div>
               </div>
             )}
@@ -674,6 +666,7 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
             titleSlug={title.slug}
             titleName={title.name}
             level={lens.level}
+            isAuthenticated={Boolean(user)}
           />
 
           {/* community */}

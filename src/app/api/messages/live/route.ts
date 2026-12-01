@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
-import { isSameOriginRequest } from "@/lib/messages-server";
+import { isSameOriginRequest } from "@/lib/security";
 import { getRealtime, getRealtimeUrl, hasRealtimeConfig } from "@/lib/realtime";
 import {
   buildInboxMessagesLiveQuery,
@@ -80,6 +80,7 @@ export async function POST(request: Request) {
         {
           ok: true,
           mode: "thread",
+          userId: user.id,
           realtimeUrl,
           sealedQuery: sealedThread,
         },
@@ -95,6 +96,7 @@ export async function POST(request: Request) {
       {
         ok: true,
         mode: "inbox",
+        userId: user.id,
         realtimeUrl,
         sealedQuery: sealedInbox,
       },

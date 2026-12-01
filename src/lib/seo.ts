@@ -39,6 +39,19 @@ export const GOOGLE_SITE_VERIFICATION =
   process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || "";
 
 /**
+ * Safely serializes JSON-LD payloads for HTML `<script type="application/ld+json">` tags
+ * so user-controlled bios/names or external titles cannot break out via `</script>`.
+ */
+export function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/**
  * Generates Schema.org WebSite & Organization structured data
  * Enables Google Sitelinks Searchbox and Brand Knowledge Graph.
  */

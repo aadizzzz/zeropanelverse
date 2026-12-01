@@ -34,14 +34,18 @@ const demoUsers = [
   },
 ];
 
-const DEMO_PASSWORD = "zeropanelverse";
+const DEMO_PASSWORD = process.env.DEMO_SEED_PASSWORD || "zeropanelverse";
 
-/** v1: catalogue, demo users, first batch of panels. */
+/** v1: catalogue, optional demo users (gated), first batch of panels. */
 async function seedBase(): Promise<void> {
   // Always ensure all seedTitles are in the database
   await db.insert(titles).values(seedTitles).onConflictDoNothing();
 
-  const passwordHash = hashPassword(DEMO_PASSWORD);
+  if (process.env.ENABLE_DEMO_SEED !== "true") {
+    return;
+  }
+
+  const passwordHash = await hashPassword(DEMO_PASSWORD);
   await db
     .insert(users)
     .values(demoUsers.map((user) => ({ ...user, passwordHash })))
@@ -234,10 +238,13 @@ export function ensureSeeded(): Promise<void> {
         }
         await runSeed();
         isAlreadySeeded = true;
-      } catch (error: any) {
-        console.warn("Background seed notice:", error?.message || error);
-        // Mark as seeded on error so subsequent requests don't hang retrying
-        isAlreadySeeded = true;
+      } catch (error: unknown) {
+        console.warn(
+          "Background seed notice:",
+          error instanceof Error ? error.message : String(error)
+        );
+        // Reset seedPromise on transient error so subsequent requests can retry cleanly
+        seedPromise = null;
       }
     })();
   }

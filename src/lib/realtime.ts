@@ -46,7 +46,7 @@ function createRealtimeServer() {
     secret,
     db: getRealtimeDatabaseName(),
     adapter: drizzleAdapter(),
-    debugMode: process.env.NODE_ENV !== "production",
+    debugMode: process.env.NODE_ENV === "development",
   });
 }
 

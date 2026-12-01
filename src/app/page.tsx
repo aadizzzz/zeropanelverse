@@ -129,7 +129,7 @@ export default async function HomePage() {
     <div>
       {!isDbConnected && (
         <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-center text-xs text-amber-300">
-          <span className="font-semibold">⚡ Demo Archive Mode:</span> Real-time database is not connected. Add your <code className="bg-black/40 px-1.5 py-0.5 rounded text-paper">DATABASE_URL</code> to Vercel Environment Variables to activate live community panels and Messenger.
+          <span className="font-semibold">Demo Archive Mode:</span> Live database is temporarily offline. Showing cached archive panels.
         </div>
       )}
       {/* ---------------- hero ---------------- */}
@@ -297,7 +297,9 @@ export default async function HomePage() {
                 PREMIERE SPOTLIGHT
               </span>
               <span className="mono text-[9px] text-mute">SEASON 3 ARC • MAPPA</span>
-              <span className="mono text-[9px] text-red-400">★ 9.3</span>
+              <span className="mono inline-flex items-center gap-1 text-[9px] text-red-400">
+                <span aria-hidden="true">*</span> 9.3
+              </span>
             </div>
             
             <h3 className="display mt-3 text-2xl sm:text-4xl text-paper">

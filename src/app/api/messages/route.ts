@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
+import { isSameOriginRequest } from "@/lib/security";
 import {
   createDirectMessage,
-  isSameOriginRequest,
   loadInboxSnapshot,
   loadPartnerByIdentifier,
   loadPartnersByIds,
   loadThreadMessages,
   markConversationRead,
   searchMessagePartners,
+  toggleUserBlock,
 } from "@/lib/messages-server";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,11 @@ export const dynamic = "force-dynamic";
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
 const markReadSchema = z.object({
+  partnerId: z.number().int().positive(),
+});
+
+const blockSchema = z.object({
+  action: z.enum(["block", "unblock"]),
   partnerId: z.number().int().positive(),
 });
 
@@ -31,6 +37,7 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const partnerParam = searchParams.get("with");
+  const beforeIdParam = searchParams.get("beforeId");
   const partnerIdsParam = searchParams.get("partners");
   const searchQuery = (searchParams.get("search") || searchParams.get("q") || "").trim();
 
@@ -44,9 +51,21 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      const { messages } = await loadThreadMessages(user.id, partner.id, true);
+      const beforeId = beforeIdParam ? Number.parseInt(beforeIdParam, 10) : undefined;
+      const thread = await loadThreadMessages(user.id, partner.id, {
+        markRead: !beforeId,
+        beforeId: Number.isInteger(beforeId) && (beforeId ?? 0) > 0 ? beforeId : undefined,
+      });
+
       return NextResponse.json(
-        { ok: true, partner, messages },
+        {
+          ok: true,
+          partner,
+          messages: thread.messages,
+          hasMore: thread.hasMore,
+          isBlockedByMe: thread.isBlockedByMe,
+          hasBlockedMe: thread.hasBlockedMe,
+        },
         { headers: NO_STORE_HEADERS }
       );
     }
@@ -163,6 +182,51 @@ export async function PATCH(req: NextRequest) {
     console.error("PATCH /api/messages error:", err);
     return NextResponse.json(
       { ok: false, error: "Failed to update read status" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden origin" },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json(
+      { ok: false, error: "Unauthorized" },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  try {
+    const body = await req.json().catch(() => null);
+    const parsed = blockSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid block request" },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const res = await toggleUserBlock(
+      user.id,
+      parsed.data.partnerId,
+      parsed.data.action === "block"
+    );
+
+    return NextResponse.json(
+      { ok: true, blocked: res.blocked },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    console.error("PUT /api/messages error:", err);
+    return NextResponse.json(
+      { ok: false, error: "Failed to update block status" },
       { status: 500, headers: NO_STORE_HEADERS }
     );
   }

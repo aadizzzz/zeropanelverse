@@ -1,13 +1,21 @@
-import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { directMessages, titles, users, type ExperienceLevel } from "@/db/schema";
-import { broadcastMessage, type LiveMessagePayload } from "@/lib/message-bus";
+import {
+  directMessages,
+  titles,
+  userBlocks,
+  users,
+  type ExperienceLevel,
+} from "@/db/schema";
+import { consumeRateLimit } from "@/lib/rate-limit";
 import {
   INBOX_MESSAGE_LIMIT,
   THREAD_MESSAGE_LIMIT,
   type LiveDirectMessageRow,
 } from "@/lib/realtime-queries";
+import { escapeLikePattern } from "@/lib/security";
+import { avatarUrlForUser } from "@/lib/storage";
 
 export interface PartnerSummary {
   id: number;
@@ -50,78 +58,6 @@ export interface ConversationSummaryDto {
 }
 
 const MAX_MESSAGE_LENGTH = 2000;
-const RATE_WINDOW_MS = 10_000;
-const RATE_MAX_MESSAGES = 25;
-
-declare global {
-  var __dmRateBuckets: Map<number, number[]> | undefined;
-}
-
-function getRateBuckets(): Map<number, number[]> {
-  if (!globalThis.__dmRateBuckets) {
-    globalThis.__dmRateBuckets = new Map<number, number[]>();
-  }
-  return globalThis.__dmRateBuckets;
-}
-
-/**
- * Checks per-user burst rate limit for sending direct messages.
- */
-export function allowMessageSend(userId: number): boolean {
-  const buckets = getRateBuckets();
-  const now = Date.now();
-  const cutoff = now - RATE_WINDOW_MS;
-  const recent = (buckets.get(userId) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= RATE_MAX_MESSAGES) {
-    buckets.set(userId, recent);
-    return false;
-  }
-  recent.push(now);
-  buckets.set(userId, recent);
-
-  if (buckets.size > 500) {
-    for (const [uid, times] of buckets.entries()) {
-      if (times.length === 0 || times[times.length - 1] <= cutoff) {
-        buckets.delete(uid);
-      }
-    }
-  }
-  return true;
-}
-
-/**
- * Verifies mutating API requests originate from the same host when Origin or Sec-Fetch-Site headers exist.
- */
-export function isSameOriginRequest(req: Request): boolean {
-  const secFetchSite = req.headers.get("sec-fetch-site");
-  if (secFetchSite && secFetchSite.toLowerCase() === "cross-site") {
-    return false;
-  }
-
-  const origin = req.headers.get("origin");
-  if (!origin) return true;
-
-  const expectedHost = (
-    req.headers.get("x-forwarded-host") ||
-    req.headers.get("host") ||
-    ""
-  )
-    .split(",")[0]
-    .trim()
-    .toLowerCase();
-
-  if (!expectedHost) return true;
-
-  try {
-    return new URL(origin).host.toLowerCase() === expectedHost;
-  } catch {
-    return false;
-  }
-}
-
-function escapeLikePattern(raw: string): string {
-  return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
 
 function toPartnerSummary(row: {
   id: number;
@@ -137,7 +73,7 @@ function toPartnerSummary(row: {
     displayName: row.displayName,
     experienceLevel: row.experienceLevel,
     avatarGlyph: row.avatarGlyph,
-    avatarUrl: row.avatarKey ? `/api/avatars/${encodeURIComponent(row.username)}` : null,
+    avatarUrl: avatarUrlForUser(row.username, row.avatarKey),
   };
 }
 
@@ -162,183 +98,268 @@ const titleCardColumns = {
   rating: titles.rating,
 };
 
-/**
- * Resolves a partner by numeric ID or username (case-insensitive, optional leading @).
- */
-export async function loadPartnerByIdentifier(
-  identifier: string | number
-): Promise<PartnerSummary | null> {
-  if (typeof identifier === "number" || /^\d+$/.test(String(identifier).trim())) {
-    const parsedId =
-      typeof identifier === "number" ? identifier : Number.parseInt(identifier, 10);
-    if (!Number.isInteger(parsedId) || parsedId <= 0) return null;
-    const rows = await db
-      .select(partnerColumns)
-      .from(users)
-      .where(eq(users.id, parsedId))
-      .limit(1);
-    return rows[0] ? toPartnerSummary(rows[0]) : null;
+export async function getBlockStatus(
+  userId: number,
+  partnerId: number
+): Promise<{ isBlockedByMe: boolean; hasBlockedMe: boolean }> {
+  const rows = await db
+    .select({
+      blockerId: userBlocks.blockerId,
+      blockedId: userBlocks.blockedId,
+    })
+    .from(userBlocks)
+    .where(
+      or(
+        and(eq(userBlocks.blockerId, userId), eq(userBlocks.blockedId, partnerId)),
+        and(eq(userBlocks.blockerId, partnerId), eq(userBlocks.blockedId, userId))
+      )
+    );
+
+  return {
+    isBlockedByMe: rows.some((r) => r.blockerId === userId && r.blockedId === partnerId),
+    hasBlockedMe: rows.some((r) => r.blockerId === partnerId && r.blockedId === userId),
+  };
+}
+
+export async function toggleUserBlock(
+  userId: number,
+  targetUserId: number,
+  block?: boolean
+): Promise<{ blocked: boolean }> {
+  if (userId === targetUserId) {
+    return { blocked: false };
   }
 
-  const cleanUsername = String(identifier).trim().replace(/^@/, "").toLowerCase();
-  if (!cleanUsername) return null;
+  const existing = await db
+    .select({ id: userBlocks.id })
+    .from(userBlocks)
+    .where(and(eq(userBlocks.blockerId, userId), eq(userBlocks.blockedId, targetUserId)))
+    .limit(1);
 
+  const shouldBlock = typeof block === "boolean" ? block : existing.length === 0;
+  if (shouldBlock) {
+    if (existing.length === 0) {
+      await db
+        .insert(userBlocks)
+        .values({ blockerId: userId, blockedId: targetUserId })
+        .onConflictDoNothing();
+    }
+    return { blocked: true };
+  }
+
+  await db
+    .delete(userBlocks)
+    .where(and(eq(userBlocks.blockerId, userId), eq(userBlocks.blockedId, targetUserId)));
+  return { blocked: false };
+}
+
+export async function loadPartnerByIdentifier(
+  identifier: string
+): Promise<PartnerSummary | null> {
+  const trimmed = identifier.trim();
+  if (!trimmed) return null;
+
+  const isNumericId = /^\d+$/.test(trimmed);
   const rows = await db
     .select(partnerColumns)
     .from(users)
-    .where(sql`lower(${users.username}) = ${cleanUsername}`)
+    .where(
+      isNumericId
+        ? eq(users.id, Number.parseInt(trimmed, 10))
+        : sql`lower(${users.username}) = ${trimmed.toLowerCase()}`
+    )
     .limit(1);
+
   return rows[0] ? toPartnerSummary(rows[0]) : null;
 }
 
-/**
- * Resolves a batch of partner IDs safely in a single indexed query.
- */
 export async function loadPartnersByIds(
   currentUserId: number,
   ids: number[]
 ): Promise<PartnerSummary[]> {
-  const uniqueIds = Array.from(
-    new Set(ids.filter((id) => Number.isInteger(id) && id > 0 && id !== currentUserId))
-  ).slice(0, 50);
-  if (uniqueIds.length === 0) return [];
+  const cleanIds = [...new Set(ids)].filter(
+    (id) => Number.isInteger(id) && id > 0 && id !== currentUserId
+  );
+  if (cleanIds.length === 0) return [];
 
   const rows = await db
     .select(partnerColumns)
     .from(users)
-    .where(inArray(users.id, uniqueIds));
+    .where(inArray(users.id, cleanIds.slice(0, 50)));
+
   return rows.map(toPartnerSummary);
 }
 
-/**
- * Fetches title recommendation cards only for referenced slugs.
- */
-export async function loadTitleCardsBySlugs(
-  slugs: string[]
-): Promise<Record<string, TitleCardSummary>> {
-  const uniqueSlugs = Array.from(new Set(slugs.filter(Boolean)));
-  if (uniqueSlugs.length === 0) return {};
+export async function searchMessagePartners(
+  currentUserId: number,
+  rawQuery: string,
+  limit = 20
+): Promise<PartnerSummary[]> {
+  const clean = rawQuery.trim().replace(/^@/, "");
+  if (!clean) return [];
 
+  const like = `%${escapeLikePattern(clean.slice(0, 64))}%`;
   const rows = await db
-    .select(titleCardColumns)
-    .from(titles)
-    .where(inArray(titles.slug, uniqueSlugs));
-  return Object.fromEntries(rows.map((t) => [t.slug, t]));
-}
-
-/**
- * Marks all unread messages sent by `partnerId` to `userId` as read, returning txid for Realtime sync.
- */
-export async function markConversationRead(
-  userId: number,
-  partnerId: number
-): Promise<{ updatedCount: number; txid: string | null }> {
-  if (!Number.isInteger(partnerId) || partnerId <= 0 || partnerId === userId) {
-    return { updatedCount: 0, txid: null };
-  }
-
-  const updated = await db
-    .update(directMessages)
-    .set({ read: true })
+    .select(partnerColumns)
+    .from(users)
     .where(
       and(
-        eq(directMessages.senderId, partnerId),
-        eq(directMessages.receiverId, userId),
-        eq(directMessages.read, false)
+        ne(users.id, currentUserId),
+        or(ilike(users.username, like), ilike(users.displayName, like))
       )
     )
-    .returning({
-      id: directMessages.id,
-      txid: sql<string>`pg_current_xact_id()::text`,
-    });
+    .orderBy(asc(users.displayName))
+    .limit(limit);
 
-  return {
-    updatedCount: updated.length,
-    txid: updated[0]?.txid ?? null,
-  };
+  return rows.map(toPartnerSummary);
 }
 
-/**
- * Loads the latest 150 messages for a thread (returned oldest-first) and optional initial LiveDirectMessageRow[] snapshot.
- */
 export async function loadThreadMessages(
   userId: number,
   partnerId: number,
-  markRead = true
+  options: boolean | { markRead?: boolean; beforeId?: number } = false
 ): Promise<{
   messages: ThreadMessageDto[];
   liveRows: LiveDirectMessageRow[];
+  hasMore: boolean;
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
 }> {
-  const [, rawDescRows] = await Promise.all([
-    markRead ? markConversationRead(userId, partnerId).catch(() => null) : Promise.resolve(null),
+  const markRead = typeof options === "boolean" ? options : Boolean(options.markRead);
+  const beforeId =
+    typeof options === "object" &&
+    typeof options.beforeId === "number" &&
+    Number.isInteger(options.beforeId) &&
+    options.beforeId > 0
+      ? options.beforeId
+      : null;
+
+  const baseThreadCond = or(
+    and(eq(directMessages.senderId, userId), eq(directMessages.receiverId, partnerId)),
+    and(eq(directMessages.senderId, partnerId), eq(directMessages.receiverId, userId))
+  );
+
+  const [rawRows, blockStatus] = await Promise.all([
     db
       .select({
         id: directMessages.id,
-        sender_id: directMessages.senderId,
-        receiver_id: directMessages.receiverId,
+        senderId: directMessages.senderId,
+        receiverId: directMessages.receiverId,
         content: directMessages.content,
-        title_slug: directMessages.titleSlug,
+        titleSlug: directMessages.titleSlug,
         read: directMessages.read,
-        created_at: directMessages.createdAt,
+        createdAt: directMessages.createdAt,
       })
       .from(directMessages)
-      .where(
-        or(
-          and(eq(directMessages.senderId, userId), eq(directMessages.receiverId, partnerId)),
-          and(eq(directMessages.senderId, partnerId), eq(directMessages.receiverId, userId))
-        )
-      )
+      .where(beforeId ? and(baseThreadCond, lt(directMessages.id, beforeId)) : baseThreadCond)
       .orderBy(desc(directMessages.createdAt), desc(directMessages.id))
-      .limit(THREAD_MESSAGE_LIMIT),
+      .limit(THREAD_MESSAGE_LIMIT + 1),
+    getBlockStatus(userId, partnerId),
   ]);
 
-  const normalizedRows: LiveDirectMessageRow[] = rawDescRows.map((r) => ({
-    ...r,
-    read: r.read || (markRead && r.sender_id === partnerId && r.receiver_id === userId),
+  const hasMore = rawRows.length > THREAD_MESSAGE_LIMIT;
+  const pageRows = hasMore ? rawRows.slice(0, THREAD_MESSAGE_LIMIT) : rawRows;
+  const rows = [...pageRows].reverse();
+
+  const titleSlugs = [
+    ...new Set(rows.map((m) => m.titleSlug).filter((s): s is string => Boolean(s))),
+  ];
+  const titleMap = new Map<string, TitleCardSummary>();
+
+  if (titleSlugs.length > 0) {
+    const tRows = await db
+      .select(titleCardColumns)
+      .from(titles)
+      .where(inArray(titles.slug, titleSlugs));
+    for (const t of tRows) {
+      titleMap.set(t.slug, t);
+    }
+  }
+
+  if (markRead) {
+    await markConversationRead(userId, partnerId);
+  }
+
+  const messages: ThreadMessageDto[] = rows.map((m) => ({
+    id: m.id,
+    senderId: m.senderId,
+    receiverId: m.receiverId,
+    content: m.content,
+    titleSlug: m.titleSlug,
+    read: m.senderId === partnerId && markRead ? true : m.read,
+    createdAt: m.createdAt.toISOString(),
+    titleCard: m.titleSlug ? titleMap.get(m.titleSlug) ?? null : null,
   }));
 
-  const slugs = normalizedRows
-    .map((m) => m.title_slug)
-    .filter((s): s is string => Boolean(s));
-  const titleMap = await loadTitleCardsBySlugs(slugs).catch(() => ({} as Record<string, TitleCardSummary>));
+  const toLiveRow = (m: (typeof rows)[number]): LiveDirectMessageRow => ({
+    id: m.id,
+    sender_id: m.senderId,
+    receiver_id: m.receiverId,
+    content: m.content,
+    title_slug: m.titleSlug,
+    read: m.read,
+    created_at: m.createdAt,
+  });
 
-  const ascRows = [...normalizedRows].reverse();
-  const messages: ThreadMessageDto[] = ascRows.map((r) => ({
-    id: r.id,
-    senderId: r.sender_id,
-    receiverId: r.receiver_id,
-    content: r.content,
-    titleSlug: r.title_slug,
-    read: r.read,
-    createdAt: r.created_at.toISOString(),
-    titleCard: r.title_slug ? titleMap[r.title_slug] ?? null : null,
-  }));
-
-  return { messages, liveRows: normalizedRows };
+  return {
+    messages,
+    liveRows: rows.map(toLiveRow),
+    hasMore,
+    ...blockStatus,
+  };
 }
 
-/**
- * Loads bounded inbox summary and suggested panelists without full-table user scans.
- */
 export async function loadInboxSnapshot(userId: number): Promise<{
   totalUnread: number;
   conversations: ConversationSummaryDto[];
   allUsers: PartnerSummary[];
   liveInboxRows: LiveDirectMessageRow[];
 }> {
-  const [recentMessages, suggestedUsers] = await Promise.all([
+  const [latestRes, unreadRes, recentLiveRows, directoryUsers] = await Promise.all([
+    db.execute<{
+      partner_id: number;
+      content: string;
+      created_at: Date | string;
+      sender_id: number;
+    }>(sql`
+      SELECT DISTINCT ON (partner_id)
+        partner_id,
+        content,
+        created_at,
+        sender_id
+      FROM (
+        SELECT
+          CASE WHEN sender_id = ${userId} THEN receiver_id ELSE sender_id END AS partner_id,
+          content,
+          created_at,
+          sender_id,
+          id
+        FROM public.direct_messages
+        WHERE sender_id = ${userId} OR receiver_id = ${userId}
+      ) sub
+      ORDER BY partner_id, created_at DESC, id DESC
+      LIMIT 60
+    `),
+    db.execute<{ partner_id: number; unread_count: number }>(sql`
+      SELECT sender_id AS partner_id, count(*)::int AS unread_count
+      FROM public.direct_messages
+      WHERE receiver_id = ${userId} AND read = false
+      GROUP BY sender_id
+    `),
     db
       .select({
         id: directMessages.id,
-        sender_id: directMessages.senderId,
-        receiver_id: directMessages.receiverId,
+        senderId: directMessages.senderId,
+        receiverId: directMessages.receiverId,
         content: directMessages.content,
-        title_slug: directMessages.titleSlug,
+        titleSlug: directMessages.titleSlug,
         read: directMessages.read,
-        created_at: directMessages.createdAt,
+        createdAt: directMessages.createdAt,
       })
       .from(directMessages)
-      .where(or(eq(directMessages.senderId, userId), eq(directMessages.receiverId, userId)))
+      .where(
+        or(eq(directMessages.senderId, userId), eq(directMessages.receiverId, userId))
+      )
       .orderBy(desc(directMessages.createdAt), desc(directMessages.id))
       .limit(INBOX_MESSAGE_LIMIT),
     db
@@ -346,51 +367,45 @@ export async function loadInboxSnapshot(userId: number): Promise<{
       .from(users)
       .where(ne(users.id, userId))
       .orderBy(asc(users.displayName))
-      .limit(60),
+      .limit(40),
   ]);
 
-  const partnerLastMsgMap = new Map<number, LiveDirectMessageRow>();
-  const unreadCountMap = new Map<number, number>();
-
-  for (const msg of recentMessages) {
-    const partnerId = msg.sender_id === userId ? msg.receiver_id : msg.sender_id;
-    if (partnerId === userId) continue;
-    if (!partnerLastMsgMap.has(partnerId)) {
-      partnerLastMsgMap.set(partnerId, msg);
-    }
-    if (msg.receiver_id === userId && !msg.read) {
-      unreadCountMap.set(partnerId, (unreadCountMap.get(partnerId) ?? 0) + 1);
-    }
+  const unreadMap = new Map<number, number>();
+  let totalUnread = 0;
+  for (const row of unreadRes.rows) {
+    unreadMap.set(row.partner_id, row.unread_count);
+    totalUnread += row.unread_count;
   }
 
-  const userMap = new Map<number, PartnerSummary>();
-  for (const u of suggestedUsers) {
-    userMap.set(u.id, toPartnerSummary(u));
+  const allPartnerIds = latestRes.rows.map((r) => r.partner_id);
+  const directoryMap = new Map<number, PartnerSummary>();
+  for (const u of directoryUsers) {
+    directoryMap.set(u.id, toPartnerSummary(u));
   }
 
-  const missingPartnerIds = Array.from(partnerLastMsgMap.keys()).filter(
-    (pid) => !userMap.has(pid)
-  );
+  const missingPartnerIds = allPartnerIds.filter((id) => !directoryMap.has(id));
   if (missingPartnerIds.length > 0) {
-    const missingRows = await db
-      .select(partnerColumns)
-      .from(users)
-      .where(inArray(users.id, missingPartnerIds));
-    for (const u of missingRows) {
-      userMap.set(u.id, toPartnerSummary(u));
+    const extraPartners = await loadPartnersByIds(userId, missingPartnerIds);
+    for (const p of extraPartners) {
+      directoryMap.set(p.id, p);
     }
   }
 
   const conversations: ConversationSummaryDto[] = [];
-  for (const [partnerId, lastMsg] of partnerLastMsgMap.entries()) {
-    const partner = userMap.get(partnerId);
+  for (const row of latestRes.rows) {
+    const partner = directoryMap.get(row.partner_id);
     if (!partner) continue;
+    const createdIso =
+      row.created_at instanceof Date
+        ? row.created_at.toISOString()
+        : new Date(row.created_at).toISOString();
+
     conversations.push({
       partner,
-      lastMessage: lastMsg.content || (lastMsg.title_slug ? `Recommended: ${lastMsg.title_slug}` : ""),
-      lastMessageAt: lastMsg.created_at.toISOString(),
-      isOutgoing: lastMsg.sender_id === userId,
-      unreadCount: unreadCountMap.get(partnerId) ?? 0,
+      lastMessage: row.content,
+      lastMessageAt: createdIso,
+      isOutgoing: row.sender_id === userId,
+      unreadCount: unreadMap.get(row.partner_id) ?? 0,
     });
   }
 
@@ -398,146 +413,149 @@ export async function loadInboxSnapshot(userId: number): Promise<{
     (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
   );
 
-  const totalUnread = Array.from(unreadCountMap.values()).reduce((sum, count) => sum + count, 0);
-
   return {
     totalUnread,
     conversations,
-    allUsers: Array.from(userMap.values()),
-    liveInboxRows: recentMessages,
+    allUsers: directoryUsers.map(toPartnerSummary),
+    liveInboxRows: recentLiveRows.map((m) => ({
+      id: m.id,
+      sender_id: m.senderId,
+      receiver_id: m.receiverId,
+      content: m.content,
+      title_slug: m.titleSlug,
+      read: m.read,
+      created_at: m.createdAt,
+    })),
   };
 }
 
-/**
- * Searches users safely with escaped LIKE wildcards.
- */
-export async function searchMessagePartners(
-  currentUserId: number,
-  rawQuery: string
-): Promise<PartnerSummary[]> {
-  const query = rawQuery.trim().slice(0, 64);
-  if (!query) return [];
-
-  const cleanQ = query.startsWith("@") ? query.slice(1) : query;
-  const likePattern = `%${escapeLikePattern(query)}%`;
-  const cleanLikePattern = `%${escapeLikePattern(cleanQ)}%`;
-
-  const rows = await db
-    .select(partnerColumns)
-    .from(users)
-    .where(
-      and(
-        ne(users.id, currentUserId),
-        or(
-          ilike(users.username, cleanLikePattern),
-          ilike(users.displayName, likePattern),
-          ilike(users.bio, likePattern)
+export async function markConversationRead(
+  userId: number,
+  partnerId: number
+): Promise<{ updatedCount: number; txid: string }> {
+  return db.transaction(async (tx) => {
+    const updated = await tx
+      .update(directMessages)
+      .set({ read: true })
+      .where(
+        and(
+          eq(directMessages.senderId, partnerId),
+          eq(directMessages.receiverId, userId),
+          eq(directMessages.read, false)
         )
       )
-    )
-    .orderBy(asc(users.username))
-    .limit(30);
+      .returning({ id: directMessages.id });
 
-  return rows.map(toPartnerSummary);
+    const txRes = await tx.execute<{ txid: string }>(
+      sql`SELECT pg_current_xact_id()::text AS txid`
+    );
+    const txid = txRes.rows[0]?.txid ?? "0";
+    return { updatedCount: updated.length, txid };
+  });
 }
 
 const sendMessageSchema = z.object({
-  receiverId: z.number().int().positive().optional(),
-  receiverUsername: z.string().trim().min(1).max(64).optional(),
-  content: z.string().max(MAX_MESSAGE_LENGTH).optional().default(""),
-  titleSlug: z.string().trim().min(1).max(120).optional().nullable(),
+  receiverId: z.number().int().positive(),
+  content: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(MAX_MESSAGE_LENGTH, `Message must be <= ${MAX_MESSAGE_LENGTH} characters`),
+  titleSlug: z.string().trim().max(120).optional().nullable(),
 });
 
-export type CreateMessageResult =
-  | {
-      ok: true;
-      txid: string;
-      message: ThreadMessageDto;
-    }
-  | {
-      ok: false;
-      status: number;
-      error: string;
-    };
-
-/**
- * Validates, rate-limits, persists, and returns txid + DTO for a new direct message.
- */
 export async function createDirectMessage(
   senderId: number,
   rawBody: unknown
-): Promise<CreateMessageResult> {
+): Promise<
+  | { ok: true; txid: string; message: ThreadMessageDto }
+  | { ok: false; status: number; error: string }
+> {
+  const rate = await consumeRateLimit({
+    key: `dm:${senderId}`,
+    limit: 20,
+    windowSeconds: 30,
+  });
+  if (!rate.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      error: "You are sending messages too fast. Please wait a few seconds.",
+    };
+  }
+
   const parsed = sendMessageSchema.safeParse(rawBody);
   if (!parsed.success) {
     return {
       ok: false,
       status: 400,
-      error: `Message must be under ${MAX_MESSAGE_LENGTH} characters.`,
+      error: parsed.error.issues[0]?.message || "Invalid message payload",
     };
   }
 
-  const trimmedContent = parsed.data.content.trim();
-  const requestedSlug = parsed.data.titleSlug?.trim() || null;
-
-  if (!trimmedContent && !requestedSlug) {
-    return { ok: false, status: 400, error: "Message cannot be empty." };
+  const { receiverId, content, titleSlug } = parsed.data;
+  if (receiverId === senderId) {
+    return { ok: false, status: 400, error: "Cannot message yourself" };
   }
 
-  if (!allowMessageSend(senderId)) {
+  const [receiverRows, blockStatus] = await Promise.all([
+    db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, receiverId))
+      .limit(1),
+    getBlockStatus(senderId, receiverId),
+  ]);
+
+  if (receiverRows.length === 0) {
+    return { ok: false, status: 404, error: "Recipient not found" };
+  }
+  if (blockStatus.isBlockedByMe || blockStatus.hasBlockedMe) {
     return {
       ok: false,
-      status: 429,
-      error: "You are sending messages too quickly. Please pause a moment.",
+      status: 403,
+      error: "Direct messages with this user are blocked.",
     };
   }
 
-  const partnerIdentifier = parsed.data.receiverId ?? parsed.data.receiverUsername;
-  if (!partnerIdentifier) {
-    return { ok: false, status: 400, error: "Invalid receiver." };
-  }
-
-  const recipient = await loadPartnerByIdentifier(partnerIdentifier);
-  if (!recipient) {
-    return { ok: false, status: 404, error: "Recipient not found." };
-  }
-  if (recipient.id === senderId) {
-    return { ok: false, status: 400, error: "You cannot message yourself." };
-  }
-
+  let validatedTitleSlug: string | null = null;
   let titleCard: TitleCardSummary | null = null;
-  if (requestedSlug) {
-    const cardMap = await loadTitleCardsBySlugs([requestedSlug]);
-    titleCard = cardMap[requestedSlug] ?? null;
-    if (!titleCard) {
-      return { ok: false, status: 400, error: "Selected title does not exist." };
+
+  if (titleSlug) {
+    const tRows = await db
+      .select(titleCardColumns)
+      .from(titles)
+      .where(eq(titles.slug, titleSlug))
+      .limit(1);
+    if (tRows[0]) {
+      validatedTitleSlug = tRows[0].slug;
+      titleCard = tRows[0];
     }
   }
 
-  const [inserted] = await db
-    .insert(directMessages)
-    .values({
-      senderId,
-      receiverId: recipient.id,
-      content: trimmedContent,
-      titleSlug: titleCard ? titleCard.slug : null,
-      read: false,
-    })
-    .returning({
-      id: directMessages.id,
-      senderId: directMessages.senderId,
-      receiverId: directMessages.receiverId,
-      content: directMessages.content,
-      titleSlug: directMessages.titleSlug,
-      read: directMessages.read,
-      createdAt: directMessages.createdAt,
-      txid: sql<string>`pg_current_xact_id()::text`,
-    });
+  const { inserted, txid } = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(directMessages)
+      .values({
+        senderId,
+        receiverId,
+        content,
+        titleSlug: validatedTitleSlug,
+        read: false,
+      })
+      .returning();
 
-  if (!inserted) {
-    return { ok: false, status: 500, error: "Failed to send message." };
-  }
+    const txRes = await tx.execute<{ txid: string }>(
+      sql`SELECT pg_current_xact_id()::text AS txid`
+    );
 
-  const messageDto: ThreadMessageDto = {
+    return {
+      inserted: row,
+      txid: txRes.rows[0]?.txid ?? "0",
+    };
+  });
+
+  const message: ThreadMessageDto = {
     id: inserted.id,
     senderId: inserted.senderId,
     receiverId: inserted.receiverId,
@@ -548,21 +566,5 @@ export async function createDirectMessage(
     titleCard,
   };
 
-  const payload: LiveMessagePayload = {
-    type: "new_message",
-    message: messageDto,
-  };
-
-  try {
-    broadcastMessage(recipient.id, payload);
-    broadcastMessage(senderId, payload);
-  } catch {
-    // Best-effort local process notification; Neon Realtime is authoritative across instances
-  }
-
-  return {
-    ok: true,
-    txid: inserted.txid,
-    message: messageDto,
-  };
+  return { ok: true, txid, message };
 }

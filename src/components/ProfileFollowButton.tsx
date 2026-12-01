@@ -3,6 +3,8 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Check } from "lucide-react";
+import { DmPlaneIcon } from "@/components/icons/ZeroIcons";
 import { followUserAction } from "@/lib/actions";
 
 export function ProfileHeaderActions({
@@ -62,9 +64,10 @@ export function ProfileHeaderActions({
         </Link>
         <Link
           href="/messages"
-          className="mono rounded bg-white/10 px-4 py-2 text-[11px] text-paper transition-colors hover:bg-white/20"
+          className="mono inline-flex items-center gap-1.5 rounded bg-white/10 px-4 py-2 text-[11px] text-paper transition-colors hover:bg-white/20"
         >
-          My Messages ✈️
+          <span>My Messages</span>
+          <DmPlaneIcon size={12} />
         </Link>
       </div>
     );
@@ -76,13 +79,20 @@ export function ProfileHeaderActions({
         type="button"
         disabled={pending}
         onClick={handleFollowToggle}
-        className={`mono rounded px-5 py-2 text-[11px] font-semibold transition-all ${
+        className={`mono inline-flex items-center gap-1 rounded px-5 py-2 text-[11px] font-semibold transition-all ${
           following
             ? "border border-line bg-transparent text-dim hover:border-red-400 hover:text-red-400"
             : "bg-paper text-ink hover:opacity-85 shadow"
         }`}
       >
-        {following ? "Following ✓" : "+ Follow"}
+        {following ? (
+          <>
+            <span>Following</span>
+            <Check size={11} aria-hidden="true" />
+          </>
+        ) : (
+          "+ Follow"
+        )}
       </button>
 
       <Link
@@ -90,7 +100,7 @@ export function ProfileHeaderActions({
         className="mono flex items-center gap-1.5 rounded border border-line bg-white/5 px-4 py-2 text-[11px] text-paper transition-colors hover:border-paper hover:bg-white/10"
       >
         <span>Message</span>
-        <span>✈️</span>
+        <DmPlaneIcon size={12} />
       </Link>
     </div>
   );

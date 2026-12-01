@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
+import { Archivo_Black, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import Link from "next/link";
 import { Nav } from "@/components/Nav";
 import { LensBar } from "@/components/LensBar";
@@ -16,8 +17,28 @@ import {
   PRIMARY_KEYWORDS,
   GOOGLE_SITE_VERIFICATION,
   generateSiteSchema,
+  safeJsonLd,
 } from "@/lib/seo";
 import "./globals.css";
+
+const displayFont = Archivo_Black({
+  weight: "400",
+  subsets: ["latin"],
+  variable: "--font-display",
+  display: "swap",
+});
+
+const bodyFont = Space_Grotesk({
+  subsets: ["latin"],
+  variable: "--font-body",
+  display: "swap",
+});
+
+const monoFont = JetBrains_Mono({
+  subsets: ["latin"],
+  variable: "--font-mono",
+  display: "swap",
+});
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -93,11 +114,14 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const realtimeUrl = getRealtimeUrl();
 
   return (
-    <html lang="en">
+    <html
+      lang="en"
+      className={`${displayFont.variable} ${bodyFont.variable} ${monoFont.variable}`}
+    >
       <head>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(siteSchema) }}
+          dangerouslySetInnerHTML={{ __html: safeJsonLd(siteSchema) }}
         />
       </head>
       <body className="min-h-screen bg-ink text-paper antialiased">

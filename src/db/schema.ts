@@ -271,6 +271,30 @@ export const directMessages = pgTable(
   ],
 );
 
+export const rateLimits = pgTable("rate_limits", {
+  key: varchar("key", { length: 160 }).primaryKey(),
+  count: integer("count").default(1).notNull(),
+  resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
+});
+
+export const userBlocks = pgTable(
+  "user_blocks",
+  {
+    id: serial("id").primaryKey(),
+    blockerId: integer("blocker_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    blockedId: integer("blocked_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("user_blocks_unique").on(table.blockerId, table.blockedId),
+    index("user_blocks_blocked_idx").on(table.blockedId),
+  ],
+);
+
 export type User = typeof users.$inferSelect;
 export type TitleRow = typeof titles.$inferSelect;
 export type PanelRow = typeof panels.$inferSelect;

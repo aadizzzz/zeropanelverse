@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { MessageSquare, Search, Sparkles, Star, Users, X, Zap } from "lucide-react";
+import { FormatBadgeIcon, PictureFrameIcon } from "@/components/icons/ZeroIcons";
 import { UserSearchResultCard, type SearchUserResult } from "@/components/UserSearchResultCard";
 
 type SearchTitleResult = {
@@ -76,13 +78,15 @@ export function QuickSearchModal({
     if (!isOpen) return;
     const trimmed = query.trim();
     if (!trimmed) {
-      setTitles([]);
-      setUsers([]);
-      setLoading(false);
+      queueMicrotask(() => {
+        setTitles([]);
+        setUsers([]);
+        setLoading(false);
+      });
       return;
     }
 
-    setLoading(true);
+    queueMicrotask(() => setLoading(true));
     const timer = setTimeout(async () => {
       try {
         const res = await fetch(
@@ -143,14 +147,14 @@ export function QuickSearchModal({
           onSubmit={handleFullSearch}
           className="flex items-center gap-3 border-b border-line bg-ink px-4 py-3.5 sm:px-5"
         >
-          <span className="text-lg text-mute">🔍</span>
+          <Search size={16} className="shrink-0 text-mute" aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search anime, manga, or panelists & users (@username)..."
-            className="flex-1 bg-transparent text-sm text-paper placeholder:text-mute focus:outline-none"
+            className="flex-1 bg-transparent text-[16px] sm:text-sm text-paper placeholder:text-mute focus:outline-none"
           />
           {query ? (
             <button
@@ -159,10 +163,11 @@ export function QuickSearchModal({
                 setQuery("");
                 inputRef.current?.focus();
               }}
-              className="text-xs text-mute hover:text-paper"
+              className="text-mute hover:text-paper"
               title="Clear search"
+              aria-label="Clear search"
             >
-              ✕
+              <X size={14} aria-hidden="true" />
             </button>
           ) : null}
           <button
@@ -190,24 +195,26 @@ export function QuickSearchModal({
           <button
             type="button"
             onClick={() => setTab("users")}
-            className={`mono rounded px-3 py-1 text-[10px] transition-colors ${
+            className={`mono inline-flex items-center gap-1.5 rounded px-3 py-1 text-[10px] transition-colors ${
               tab === "users"
                 ? "bg-paper text-ink font-semibold"
                 : "text-dim hover:text-paper hover:bg-white/5"
             }`}
           >
-            👥 Panelists & Users {users.length > 0 ? `(${users.length})` : ""}
+            <Users size={11} aria-hidden="true" />
+            <span>Panelists &amp; Users {users.length > 0 ? `(${users.length})` : ""}</span>
           </button>
           <button
             type="button"
             onClick={() => setTab("titles")}
-            className={`mono rounded px-3 py-1 text-[10px] transition-colors ${
+            className={`mono inline-flex items-center gap-1.5 rounded px-3 py-1 text-[10px] transition-colors ${
               tab === "titles"
                 ? "bg-paper text-ink font-semibold"
                 : "text-dim hover:text-paper hover:bg-white/5"
             }`}
           >
-            🎬 Titles {titles.length > 0 ? `(${titles.length})` : ""}
+            <PictureFrameIcon size={11} />
+            <span>Titles {titles.length > 0 ? `(${titles.length})` : ""}</span>
           </button>
 
           {loading ? (
@@ -230,7 +237,10 @@ export function QuickSearchModal({
             <div className="space-y-6">
               <div>
                 <div className="mono mb-3 flex items-center justify-between text-[10px] text-mute">
-                  <span>✨ Featured Panelists to Follow & Read</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles size={11} aria-hidden="true" />
+                    <span>Featured Panelists to Follow &amp; Read</span>
+                  </span>
                   <Link
                     href="/library?tab=users"
                     onClick={onClose}
@@ -253,37 +263,42 @@ export function QuickSearchModal({
               </div>
 
               <div>
-                <span className="mono mb-2.5 block text-[10px] text-mute">
-                  ⚡ Quick Categories
+                <span className="mono mb-2.5 flex items-center gap-1.5 text-[10px] text-mute">
+                  <Zap size={11} aria-hidden="true" />
+                  <span>Quick Categories</span>
                 </span>
                 <div className="flex flex-wrap gap-2 text-xs">
                   <Link
                     href="/library?format=anime"
                     onClick={onClose}
-                    className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
+                    className="mono inline-flex items-center gap-1.5 rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
                   >
-                    📺 Anime Archive
+                    <FormatBadgeIcon format="anime" size={12} />
+                    <span>Anime Archive</span>
                   </Link>
                   <Link
                     href="/library?format=manga"
                     onClick={onClose}
-                    className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
+                    className="mono inline-flex items-center gap-1.5 rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
                   >
-                    📖 Manga Archive
+                    <FormatBadgeIcon format="manga" size={12} />
+                    <span>Manga Archive</span>
                   </Link>
                   <Link
                     href="/library?format=manhwa"
                     onClick={onClose}
-                    className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
+                    className="mono inline-flex items-center gap-1.5 rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
                   >
-                    ⚡ Manhwa Archive
+                    <FormatBadgeIcon format="manhwa" size={12} />
+                    <span>Manhwa Archive</span>
                   </Link>
                   <Link
                     href="/panels"
                     onClick={onClose}
-                    className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
+                    className="mono inline-flex items-center gap-1.5 rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper"
                   >
-                    💬 Community Panels & Reviews
+                    <MessageSquare size={12} aria-hidden="true" />
+                    <span>Community Panels &amp; Reviews</span>
                   </Link>
                 </div>
               </div>
@@ -291,7 +306,9 @@ export function QuickSearchModal({
           ) : !loading && !hasResults ? (
             /* Empty state when query produces no matches */
             <div className="py-12 text-center">
-              <span className="text-3xl">🔍</span>
+              <div className="flex justify-center text-mute">
+                <Search size={28} aria-hidden="true" />
+              </div>
               <h3 className="display mt-3 text-lg text-paper">No matches found</h3>
               <p className="mt-1 text-xs text-dim">
                 No titles or panelists matched &ldquo;{query}&rdquo;.
@@ -320,7 +337,10 @@ export function QuickSearchModal({
               {(tab === "all" || tab === "users") && users.length > 0 ? (
                 <div>
                   <div className="mono mb-3 flex items-center justify-between text-[10px] text-mute">
-                    <span>👥 Panelists ({users.length}) — Follow & see their reviews</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Users size={12} aria-hidden="true" />
+                      <span>Panelists ({users.length}) — Follow &amp; see their reviews</span>
+                    </span>
                     <Link
                       href={`/library?q=${encodeURIComponent(query)}&tab=users`}
                       onClick={onClose}
@@ -347,7 +367,10 @@ export function QuickSearchModal({
               {(tab === "all" || tab === "titles") && titles.length > 0 ? (
                 <div>
                   <div className="mono mb-3 flex items-center justify-between text-[10px] text-mute">
-                    <span>🎬 Titles & Series ({titles.length})</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <PictureFrameIcon size={12} />
+                      <span>Titles &amp; Series ({titles.length})</span>
+                    </span>
                     <Link
                       href={`/library?q=${encodeURIComponent(query)}&tab=titles`}
                       onClick={onClose}
@@ -401,10 +424,11 @@ export function QuickSearchModal({
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <span
-                            className="mono text-xs font-bold"
+                            className="mono inline-flex items-center gap-1 text-xs font-bold"
                             style={{ color: t.accent || "#fff" }}
                           >
-                            ★ {t.rating?.toFixed(1) ?? "—"}
+                            <Star size={11} className="fill-current" aria-hidden="true" />
+                            {t.rating?.toFixed(1) ?? "—"}
                           </span>
                           <span className="text-mute group-hover:text-paper">→</span>
                         </div>

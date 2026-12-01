@@ -2,7 +2,7 @@ import Link from "next/link";
 import { asc } from "drizzle-orm";
 import { db } from "@/db";
 import { titles } from "@/db/schema";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, toPublicSelfUser } from "@/lib/auth";
 import { ensureSeeded } from "@/lib/db-init";
 import {
   loadInboxSnapshot,
@@ -16,6 +16,7 @@ import {
   type LiveDirectMessageRow,
 } from "@/lib/realtime-queries";
 import { Messenger } from "@/components/Messenger";
+import { DmPlaneIcon } from "@/components/icons/ZeroIcons";
 
 export const dynamic = "force-dynamic";
 
@@ -36,8 +37,8 @@ export default async function MessagesPage({
     return (
       <div className="mx-auto max-w-xl px-4 py-20 text-center">
         <div className="panel grain p-8 sm:p-12">
-          <div className="display mx-auto grid h-20 w-20 place-items-center rounded-full border border-line bg-black/40 text-4xl">
-            ✈️
+          <div className="display mx-auto grid h-20 w-20 place-items-center rounded-full border border-line bg-black/40 text-paper">
+            <DmPlaneIcon size={32} />
           </div>
           <h1 className="display mt-6 text-3xl text-paper">Direct Messages</h1>
           <p className="mt-3 text-sm leading-relaxed text-dim">
@@ -83,7 +84,7 @@ export default async function MessagesPage({
 
   const realtimeEnabled = hasRealtimeConfig();
 
-  const [titleRows, inboxSnapshot, initialPartner] = await Promise.all([
+  const [titleRows, initialPartner] = await Promise.all([
     db
       .select({
         slug: titles.slug,
@@ -112,21 +113,26 @@ export default async function MessagesPage({
           rating: t.rating,
         }));
       }),
-    loadInboxSnapshot(user.id).catch(() => ({
-      totalUnread: 0,
-      conversations: [],
-      allUsers: [],
-      liveInboxRows: [] as LiveDirectMessageRow[],
-    })),
     params.with ? loadPartnerByIdentifier(params.with).catch(() => null) : Promise.resolve(null),
   ]);
 
+  // Mark initial thread read BEFORE loading inbox snapshot so unread counts stay consistent
   const initialThreadData = initialPartner
-    ? await loadThreadMessages(user.id, initialPartner.id, true).catch(() => ({
+    ? await loadThreadMessages(user.id, initialPartner.id, { markRead: true }).catch(() => ({
         messages: [],
         liveRows: [] as LiveDirectMessageRow[],
+        hasMore: false,
+        isBlockedByMe: false,
+        hasBlockedMe: false,
       }))
     : null;
+
+  const inboxSnapshot = await loadInboxSnapshot(user.id).catch(() => ({
+    totalUnread: 0,
+    conversations: [],
+    allUsers: [],
+    liveInboxRows: [] as LiveDirectMessageRow[],
+  }));
 
   let initialSealedInbox: unknown = null;
   let initialSealedThread: unknown = null;
@@ -149,7 +155,7 @@ export default async function MessagesPage({
 
   return (
     <Messenger
-      currentUser={user}
+      currentUser={toPublicSelfUser(user)}
       initialWithUsername={params.with}
       availableTitles={titleRows}
       realtimeEnabled={realtimeEnabled}
@@ -159,6 +165,9 @@ export default async function MessagesPage({
       initialConversations={inboxSnapshot.conversations}
       initialUsers={inboxSnapshot.allUsers}
       initialMessages={initialThreadData?.messages ?? []}
+      initialHasMore={initialThreadData?.hasMore ?? false}
+      initialIsBlockedByMe={initialThreadData?.isBlockedByMe ?? false}
+      initialHasBlockedMe={initialThreadData?.hasBlockedMe ?? false}
       initialInboxLiveRows={inboxSnapshot.liveInboxRows}
       initialThreadLiveRows={initialThreadData?.liveRows ?? null}
     />

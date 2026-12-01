@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { Bookmark, Sparkles, Users } from "lucide-react";
+import { PanelPostIcon, DmPlaneIcon } from "@/components/icons/ZeroIcons";
 
 type PanelEntry = {
   id: number;
@@ -65,7 +67,10 @@ export function ProfileFeedTabs({
               : "border-transparent text-dim hover:text-paper"
           }`}
         >
-          <span>📝 Posts & Reviews</span>
+          <span className="inline-flex items-center gap-1.5">
+            <PanelPostIcon size={13} />
+            <span>Posts &amp; Reviews</span>
+          </span>
           <span className="mono rounded-full bg-white/10 px-2 py-0.5 text-[9px]">
             {entries.length}
           </span>
@@ -80,7 +85,10 @@ export function ProfileFeedTabs({
               : "border-transparent text-dim hover:text-paper"
           }`}
         >
-          <span>📑 Watchlist</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Bookmark size={13} aria-hidden="true" />
+            <span>Watchlist</span>
+          </span>
           <span className="mono rounded-full bg-white/10 px-2 py-0.5 text-[9px]">
             {watchlistItems.length}
           </span>
@@ -95,7 +103,10 @@ export function ProfileFeedTabs({
               : "border-transparent text-dim hover:text-paper"
           }`}
         >
-          <span>👥 Followers</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Users size={13} aria-hidden="true" />
+            <span>Followers</span>
+          </span>
           <span className="mono rounded-full bg-white/10 px-2 py-0.5 text-[9px]">
             {followers.length}
           </span>
@@ -110,7 +121,10 @@ export function ProfileFeedTabs({
               : "border-transparent text-dim hover:text-paper"
           }`}
         >
-          <span>✨ Following</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles size={13} aria-hidden="true" />
+            <span>Following</span>
+          </span>
           <span className="mono rounded-full bg-white/10 px-2 py-0.5 text-[9px]">
             {following.length}
           </span>
@@ -262,9 +276,10 @@ export function ProfileFeedTabs({
                   <div className="flex items-center gap-2">
                     <Link
                       href={`/messages?with=${u.username}`}
-                      className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper hover:bg-white/10"
+                      className="mono inline-flex items-center gap-1.5 rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper hover:bg-white/10"
                     >
-                      Message ✈️
+                      <span>Message</span>
+                      <DmPlaneIcon size={11} />
                     </Link>
                     <Link
                       href={`/u/${u.username}`}
@@ -310,9 +325,10 @@ export function ProfileFeedTabs({
                   <div className="flex items-center gap-2">
                     <Link
                       href={`/messages?with=${u.username}`}
-                      className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper hover:bg-white/10"
+                      className="mono inline-flex items-center gap-1.5 rounded border border-line bg-white/5 px-3 py-1.5 text-[10px] text-paper hover:border-paper hover:bg-white/10"
                     >
-                      Message ✈️
+                      <span>Message</span>
+                      <DmPlaneIcon size={11} />
                     </Link>
                     <Link
                       href={`/u/${u.username}`}

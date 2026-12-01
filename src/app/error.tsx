@@ -41,11 +41,10 @@ export default function ErrorBoundary({
         {isDbError && (
           <div className="mt-6 rounded-lg border border-line bg-black/60 p-4 text-left text-xs">
             <span className="mono block text-[9px] uppercase tracking-wider text-amber-400">
-              Database Connection Check
+              Archive Connection Notice
             </span>
             <p className="mt-1.5 text-dim">
-              If deploying on Vercel, ensure that <code className="text-paper">DATABASE_URL</code> is added under{" "}
-              <strong>Project Settings → Environment Variables</strong> and that your database permits connections.
+              The archive database is temporarily unavailable. Please try reloading in a moment.
             </p>
           </div>
         )}

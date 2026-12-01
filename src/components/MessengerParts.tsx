@@ -227,10 +227,10 @@ export function MessageBubble({
                       </span>
                       {msg.titleCard.rating ? (
                         <span
-                          className="mono text-[8.5px] font-bold"
+                          className="mono inline-flex items-center gap-0.5 text-[8.5px] font-bold"
                           style={{ color: msg.titleCard.accent || "#fbbf24" }}
                         >
-                          ★ {msg.titleCard.rating.toFixed(1)}
+                          <span aria-hidden="true">*</span> {msg.titleCard.rating.toFixed(1)}
                         </span>
                       ) : null}
                     </div>

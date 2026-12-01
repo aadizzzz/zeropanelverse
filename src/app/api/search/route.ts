@@ -4,13 +4,15 @@ import { follows, panels, titles, users } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { ensureSeeded } from "@/lib/db-init";
 import { searchAniList, cacheAniListTitle } from "@/lib/anilist";
+import { consumeRateLimit } from "@/lib/rate-limit";
+import { escapeLikePattern, getClientIp } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   await ensureSeeded();
   const url = new URL(request.url);
-  const q = (url.searchParams.get("q") ?? "").trim();
+  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 64);
   const type = url.searchParams.get("type") ?? "all"; // 'all' | 'titles' | 'users'
   const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 20));
 
@@ -25,7 +27,7 @@ export async function GET(request: Request) {
   try {
     // 1. Search Titles
     if (shouldSearchTitles && q) {
-      const like = `%${q}%`;
+      const like = `%${escapeLikePattern(q)}%`;
       const titleSearch = or(
         ilike(titles.name, like),
         ilike(titles.altName, like),
@@ -57,13 +59,20 @@ export async function GET(request: Request) {
         .orderBy(desc(titles.popularity))
         .limit(limit);
 
-      // If local DB has fewer results than requested, query AniList to find ANY anime/manga/manhwa in existence
+      // If local DB has fewer results than requested, query AniList (rate-limited by IP)
       if (matchedTitles.length < limit) {
-        try {
-          const anilistResults = await searchAniList({
-            q,
-            perPage: Math.min(10, limit - matchedTitles.length),
-          });
+        const ip = getClientIp(request);
+        const rate = await consumeRateLimit({
+          key: `search:anilist:${ip}`,
+          limit: 20,
+          windowSeconds: 60,
+        });
+        if (rate.allowed) {
+          try {
+            const anilistResults = await searchAniList({
+              q,
+              perPage: Math.min(10, limit - matchedTitles.length),
+            });
 
           for (const item of anilistResults) {
             const cached = await cacheAniListTitle(item);
@@ -91,8 +100,9 @@ export async function GET(request: Request) {
               });
             }
           }
-        } catch (apiErr) {
-          console.warn("AniList search augmentation error:", apiErr);
+          } catch (apiErr) {
+            console.warn("AniList search augmentation error:", apiErr);
+          }
         }
       }
     } else if (shouldSearchTitles && !q && type === "titles") {
@@ -123,7 +133,7 @@ export async function GET(request: Request) {
       const userConditions: SQL[] = [];
       if (q) {
         const cleanQ = (q.startsWith("@") ? q.slice(1) : q).trim();
-        const cleanLike = `%${cleanQ}%`;
+        const cleanLike = `%${escapeLikePattern(cleanQ)}%`;
         const userSearch = or(
           ilike(users.username, cleanLike),
           ilike(users.displayName, cleanLike),
@@ -233,22 +243,6 @@ export async function GET(request: Request) {
           bio: "Manga-first since the 90s. I write long-form breakdowns of paneling, causality and authorial intent.",
           experienceLevel: "elite" as const,
           avatarGlyph: "K",
-        },
-        {
-          id: 4,
-          username: "aadizzzz",
-          displayName: "Aditya",
-          bio: "Platform creator & anime enthusiast",
-          experienceLevel: "mediocre" as const,
-          avatarGlyph: "A",
-        },
-        {
-          id: 5,
-          username: "aadizz",
-          displayName: "Aditya Dhiman",
-          bio: "Watching & reviewing anime, manga, and manhwas",
-          experienceLevel: "mediocre" as const,
-          avatarGlyph: "A",
         },
       ];
 

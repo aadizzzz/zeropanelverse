@@ -2,6 +2,7 @@ import { and, asc, desc, eq, ilike, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { titles, type TitleFormat } from "@/db/schema";
 import { ensureSeeded } from "@/lib/db-init";
+import { escapeLikePattern } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -10,14 +11,14 @@ const FORMATS: TitleFormat[] = ["anime", "manga", "manhwa"];
 export async function GET(request: Request) {
   await ensureSeeded();
   const url = new URL(request.url);
-  const q = (url.searchParams.get("q") ?? "").trim();
+  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 64);
   const format = url.searchParams.get("format") ?? "";
   const genre = url.searchParams.get("genre") ?? "";
   const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 20));
 
   const conditions: SQL[] = [];
   if (q) {
-    const like = `%${q}%`;
+    const like = `%${escapeLikePattern(q)}%`;
     const search = or(
       ilike(titles.name, like),
       ilike(titles.altName, like),

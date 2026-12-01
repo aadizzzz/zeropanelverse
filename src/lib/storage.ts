@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Files } from "files-sdk";
 import { neon } from "files-sdk/neon";
 
@@ -48,19 +48,57 @@ export function buildAvatarKey(userId: number, contentType: string): string {
   return `avatars/user-${userId}-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
 }
 
+export function avatarUrlForUser(
+  username: string,
+  avatarKey: string | null | undefined
+): string | null {
+  if (!avatarKey || !username) return null;
+  const version = createHash("sha256").update(avatarKey).digest("hex").slice(0, 8);
+  return `/api/avatars/${encodeURIComponent(username.toLowerCase())}?v=${version}`;
+}
+
 export async function uploadAvatarObject(
   userId: number,
   data: Buffer,
   contentType: string
-): Promise<{ key: string; url: string }> {
+): Promise<{ key: string }> {
   const bucket = getUploadsBucket();
   const key = buildAvatarKey(userId, contentType);
   await bucket.upload(key, data, {
     contentType,
     cacheControl: "private, max-age=31536000",
   });
-  const url = await bucket.url(key, { expiresIn: 3600 });
-  return { key, url };
+  return { key };
+}
+
+export async function downloadStorageObject(key: string): Promise<{
+  body: ReadableStream<Uint8Array>;
+  contentType: string;
+  size: number;
+  etag?: string;
+} | null> {
+  if (!key || !key.startsWith("avatars/") || !hasObjectStorageConfig()) return null;
+  try {
+    const bucket = getUploadsBucket();
+    const stored = await bucket.download(key, { as: "stream" });
+    const rawType = (stored.contentType || "").toLowerCase();
+    let contentType = isAllowedAvatarMime(rawType) ? rawType : "";
+    if (!contentType) {
+      if (key.endsWith(".png")) contentType = "image/png";
+      else if (key.endsWith(".jpg") || key.endsWith(".jpeg")) contentType = "image/jpeg";
+      else if (key.endsWith(".webp")) contentType = "image/webp";
+      else if (key.endsWith(".gif")) contentType = "image/gif";
+      else contentType = "application/octet-stream";
+    }
+    return {
+      body: stored.stream(),
+      contentType,
+      size: stored.size,
+      etag: stored.etag,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function getSignedStorageUrl(
@@ -76,8 +114,17 @@ export async function getSignedStorageUrl(
   }
 }
 
-export async function deleteStorageObject(key: string | null | undefined): Promise<void> {
+export async function deleteStorageObject(
+  key: string | null | undefined,
+  expectedUserId?: number
+): Promise<void> {
   if (!key || !key.startsWith("avatars/") || !hasObjectStorageConfig()) return;
+  if (
+    typeof expectedUserId === "number" &&
+    !key.startsWith(`avatars/user-${expectedUserId}-`)
+  ) {
+    return;
+  }
   try {
     const bucket = getUploadsBucket();
     await bucket.delete(key);
@@ -89,36 +136,27 @@ export async function deleteStorageObject(key: string | null | undefined): Promi
 export async function probeObjectStorage(): Promise<{
   configured: boolean;
   ok: boolean;
-  bucket: string;
-  objectCountSample: number;
   error?: string;
 }> {
   if (!hasObjectStorageConfig()) {
     return {
       configured: false,
       ok: false,
-      bucket: AVATAR_BUCKET,
-      objectCountSample: 0,
-      error: "Missing AWS S3 credentials for Neon Object Storage",
+      error: "Object storage is not configured.",
     };
   }
   try {
     const bucket = getUploadsBucket();
-    const listed = await bucket.list({ prefix: "avatars/" });
-    const count = Array.isArray(listed) ? listed.length : 0;
+    await bucket.list({ prefix: "avatars/" });
     return {
       configured: true,
       ok: true,
-      bucket: AVATAR_BUCKET,
-      objectCountSample: count,
     };
-  } catch (err) {
+  } catch {
     return {
       configured: true,
       ok: false,
-      bucket: AVATAR_BUCKET,
-      objectCountSample: 0,
-      error: err instanceof Error ? err.message : "Object Storage probe failed",
+      error: "Object storage probe failed.",
     };
   }
 }

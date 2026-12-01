@@ -7,7 +7,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { WaitlistForm } from "@/components/WaitlistForm";
 
 import type { Metadata } from "next";
-import { SITE_URL, generateBreadcrumbSchema } from "@/lib/seo";
+import { SITE_URL, generateBreadcrumbSchema, safeJsonLd } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
 
@@ -115,7 +115,7 @@ export default async function StreamingPage() {
     <div>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema) }}
       />
       <section className="relative overflow-hidden border-b border-line">
         <div
@@ -151,7 +151,7 @@ export default async function StreamingPage() {
                   <span className="text-mute"> viewers</span>
                 </div>
               </div>
-              <div className="lg:min-w-[560px]">
+              <div className="w-full lg:max-w-xl lg:min-w-0">
                 <WaitlistForm defaultEmail={user?.email} />
               </div>
             </div>

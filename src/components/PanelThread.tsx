@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useState, useTransition } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import type { ExperienceLevel, PanelKind, PanelRoom, SpoilerGrade } from "@/db/schema";
 import {
   createPanelAction,
@@ -182,8 +183,10 @@ export function PanelThread({
             )}
 
             <div
-              className={`grid gap-3 ${
-                composerRoom === "open" ? "sm:grid-cols-[1fr_140px_130px_130px]" : "sm:grid-cols-[1fr_150px_150px]"
+              className={`grid grid-cols-1 gap-3 ${
+                composerRoom === "open"
+                  ? "sm:grid-cols-3 lg:grid-cols-[1fr_130px_120px_120px]"
+                  : "sm:grid-cols-3 lg:grid-cols-[1fr_150px_150px]"
               }`}
             >
               <input
@@ -370,20 +373,20 @@ export function PanelThread({
                         type="button"
                         onClick={() => vote(item.id, 1)}
                         disabled={busy}
-                        className="mono border border-line px-2 py-1.5 text-[10px] text-dim transition-colors hover:border-paper hover:text-paper disabled:opacity-40"
+                        className="mono border border-line px-2 py-1.5 text-dim transition-colors hover:border-paper hover:text-paper disabled:opacity-40"
                         aria-label="Upvote"
                       >
-                        ▲
+                        <ArrowUp size={12} aria-hidden="true" />
                       </button>
                       <span className="mono w-8 text-center text-[11px] accent-text">{score}</span>
                       <button
                         type="button"
                         onClick={() => vote(item.id, -1)}
                         disabled={busy}
-                        className="mono border border-line px-2 py-1.5 text-[10px] text-dim transition-colors hover:border-paper hover:text-paper disabled:opacity-40"
+                        className="mono border border-line px-2 py-1.5 text-dim transition-colors hover:border-paper hover:text-paper disabled:opacity-40"
                         aria-label="Downvote"
                       >
-                        ▼
+                        <ArrowDown size={12} aria-hidden="true" />
                       </button>
                     </div>
                     {item.mine ? (

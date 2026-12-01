@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import type { SessionUser } from "@/lib/auth";
+import { MessageSquare, Search, X } from "lucide-react";
+import { DmPlaneIcon, PictureFrameIcon } from "@/components/icons/ZeroIcons";
+import type { PublicSelfUser } from "@/lib/auth";
 import type { LiveDirectMessageRow } from "@/lib/realtime-queries";
 import {
   formatDateDivider,
@@ -101,10 +103,13 @@ export function Messenger({
   initialConversations = [],
   initialUsers = [],
   initialMessages = [],
+  initialHasMore = false,
+  initialIsBlockedByMe = false,
+  initialHasBlockedMe = false,
   initialInboxLiveRows = null,
   initialThreadLiveRows = null,
 }: {
-  currentUser: SessionUser;
+  currentUser: PublicSelfUser;
   initialWithUsername?: string;
   availableTitles: QuickTitle[];
   realtimeEnabled?: boolean;
@@ -114,6 +119,9 @@ export function Messenger({
   initialConversations?: ConversationSummary[];
   initialUsers?: PartnerInfo[];
   initialMessages?: MessageItem[];
+  initialHasMore?: boolean;
+  initialIsBlockedByMe?: boolean;
+  initialHasBlockedMe?: boolean;
   initialInboxLiveRows?: LiveDirectMessageRow[] | null;
   initialThreadLiveRows?: LiveDirectMessageRow[] | null;
 }) {
@@ -140,6 +148,12 @@ export function Messenger({
   const [titlePickerSearch, setTitlePickerSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(initialHasMore);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [isBlockedByMe, setIsBlockedByMe] = useState(initialIsBlockedByMe);
+  const [hasBlockedMe, setHasBlockedMe] = useState(initialHasBlockedMe);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [unreadIncomingAlert, setUnreadIncomingAlert] = useState(false);
 
   // Keep the first SSR sealed query stable to avoid useLiveQuery restarting on re-renders
@@ -335,13 +349,25 @@ export function Messenger({
         const res = await fetch(
           `/api/messages?with=${encodeURIComponent(String(partnerIdOrUsername))}`
         );
+        if (res.status === 401) {
+          setSessionExpired(true);
+          return;
+        }
         if (!res.ok) return;
         const data = (await res.json()) as {
           ok?: boolean;
           partner?: PartnerInfo;
           messages?: MessageItem[];
+          hasMore?: boolean;
+          isBlockedByMe?: boolean;
+          hasBlockedMe?: boolean;
         };
         if (!data.ok || !data.partner) return;
+
+        setHasMoreMessages(Boolean(data.hasMore));
+        setIsBlockedByMe(Boolean(data.isBlockedByMe));
+        setHasBlockedMe(Boolean(data.hasBlockedMe));
+        setSyncError(null);
 
         const fetchedPartner = data.partner;
         const newMsgs = sortMessagesChronological(data.messages || []);
@@ -452,7 +478,8 @@ export function Messenger({
     }
     if (
       activePartnerRef.current?.username?.toLowerCase() ===
-      targetUsername.toLowerCase()
+        targetUsername.toLowerCase() ||
+      String(activePartnerRef.current?.id) === targetUsername.trim()
     ) {
       return;
     }
@@ -530,31 +557,120 @@ export function Messenger({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode, partnerId }),
       });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        throw new Error("Session expired");
+      }
       if (!res.ok) {
         throw new Error(`Failed to seal ${mode} live query`);
       }
-      const data = (await res.json()) as { sealedQuery?: SealedDirectMessageQuery };
+      const data = (await res.json()) as {
+        userId?: number;
+        sealedQuery?: SealedDirectMessageQuery;
+      };
+      if (data.userId && data.userId !== currentUser.id) {
+        setSessionExpired(true);
+        throw new Error("Account switched in another tab");
+      }
       if (!data.sealedQuery) {
         throw new Error(`Missing sealedQuery in ${mode} response`);
       }
       return data.sealedQuery;
     },
-    []
+    [currentUser.id]
   );
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!activePartner || loadingOlder || !hasMoreMessages || messages.length === 0) return;
+    const oldest = messages[0];
+    if (!oldest) return;
+
+    setLoadingOlder(true);
+    const container = messagesContainerRef.current;
+    const prevScrollHeight = container?.scrollHeight ?? 0;
+
+    try {
+      const res = await fetch(
+        `/api/messages?with=${activePartner.id}&beforeId=${oldest.id}`
+      );
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      if (!res.ok) {
+        setSyncError("Could not load older messages.");
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        messages?: MessageItem[];
+        hasMore?: boolean;
+      };
+      if (!data.ok) return;
+
+      const older = sortMessagesChronological(data.messages || []);
+      setHasMoreMessages(Boolean(data.hasMore));
+      if (older.length > 0) {
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id));
+          const merged = [...older.filter((m) => !existingIds.has(m.id)), ...prev];
+          threadMessagesCacheRef.current.set(activePartner.id, merged);
+          return merged;
+        });
+        requestAnimationFrame(() => {
+          if (container) {
+            container.scrollTop = container.scrollHeight - prevScrollHeight;
+          }
+        });
+      }
+    } catch {
+      setSyncError("Network error loading older messages.");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [activePartner, loadingOlder, hasMoreMessages, messages]);
+
+  const handleToggleBlock = useCallback(async () => {
+    if (!activePartner) return;
+    const nextAction = isBlockedByMe ? "unblock" : "block";
+    try {
+      const res = await fetch("/api/messages", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: nextAction, partnerId: activePartner.id }),
+      });
+      if (res.status === 401) {
+        setSessionExpired(true);
+        return;
+      }
+      const data = (await res.json()) as { ok?: boolean; blocked?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setSyncError(data.error || "Failed to update block status.");
+        return;
+      }
+      setIsBlockedByMe(Boolean(data.blocked));
+      setSyncError(null);
+    } catch {
+      setSyncError("Network error updating block status.");
+    }
+  }, [activePartner, isBlockedByMe]);
 
   // If client navigated here without SSR sealedInbox (e.g. transient seal failure), request one once
   useEffect(() => {
-    if (!realtimeEnabled || sealedInbox) return;
+    if (!realtimeEnabled || sealedInbox || sessionExpired) return;
     let cancelled = false;
-    void fetchSealedLiveQuery("inbox")
-      .then((sealed) => {
-        if (!cancelled) setSealedInbox(sealed);
-      })
-      .catch(() => null);
+    queueMicrotask(() => {
+      if (cancelled) return;
+      void fetchSealedLiveQuery("inbox")
+        .then((sealed) => {
+          if (!cancelled) setSealedInbox(sealed);
+        })
+        .catch(() => null);
+    });
     return () => {
       cancelled = true;
     };
-  }, [realtimeEnabled, sealedInbox, fetchSealedLiveQuery]);
+  }, [realtimeEnabled, sealedInbox, sessionExpired, fetchSealedLiveQuery]);
 
   const refreshInboxSeal = useCallback(async () => {
     const sealed = await fetchSealedLiveQuery("inbox");
@@ -1045,7 +1161,7 @@ export function Messenger({
           : "mx-auto max-w-6xl px-2 py-3 sm:px-6 sm:py-8"
       }
     >
-      {realtimeEnabled && sealedInbox ? (
+      {realtimeEnabled && sealedInbox && !sessionExpired ? (
         <LiveInboxSubscriber
           sealedQuery={sealedInbox}
           initialData={initialInboxLiveRows ?? undefined}
@@ -1054,7 +1170,7 @@ export function Messenger({
           onStatusChange={setInboxStatus}
         />
       ) : null}
-      {realtimeEnabled && activePartner && activeSealedThread ? (
+      {realtimeEnabled && activePartner && activeSealedThread && !sessionExpired ? (
         <LiveThreadSubscriber
           key={activePartner.id}
           sealedQuery={activeSealedThread}
@@ -1082,16 +1198,16 @@ export function Messenger({
               }
             : undefined
         }
-        className={`panel grain bg-ink shadow-2xl lg:bg-ink/95 lg:backdrop-blur-xl ${
+        className={`panel grain bg-ink shadow-2xl md:bg-ink/95 md:backdrop-blur-xl ${
           isChatOpenOnMobile
-            ? "max-lg:fixed max-lg:inset-x-0 max-lg:top-0 max-lg:z-50 max-lg:h-[100dvh] max-lg:w-full max-lg:rounded-none max-lg:border-0 flex flex-col lg:grid lg:grid-cols-[320px_1fr] lg:h-[calc(100dvh-130px)] lg:min-h-[520px] lg:max-h-[820px] lg:rounded-xl lg:border lg:border-line overflow-hidden min-h-0"
-            : "flex lg:grid lg:grid-cols-[320px_1fr] h-[calc(100dvh-10.5rem)] min-h-[420px] sm:h-[calc(100dvh-130px)] sm:min-h-[520px] max-h-[820px] rounded-xl border border-line overflow-hidden min-h-0"
+            ? "max-md:fixed max-md:inset-x-0 max-md:top-0 max-md:z-50 max-md:h-[100dvh] max-md:w-full max-md:rounded-none max-md:border-0 flex flex-col md:grid md:grid-cols-[260px_1fr] lg:grid-cols-[320px_1fr] md:h-[calc(100dvh-125px)] md:min-h-[420px] md:max-h-[820px] md:rounded-xl md:border md:border-line overflow-hidden min-h-0"
+            : "flex md:grid md:grid-cols-[260px_1fr] lg:grid-cols-[320px_1fr] h-[calc(100dvh-10.5rem)] min-h-[420px] sm:h-[calc(100dvh-125px)] max-h-[820px] rounded-xl border border-line overflow-hidden min-h-0"
         }`}
       >
         {/* ================= LEFT SIDEBAR (Inbox & Threads) ================= */}
         <aside
-          className={`h-full min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r w-full lg:w-[320px] shrink-0 ${
-            isChatOpenOnMobile ? "hidden lg:flex" : "flex"
+          className={`h-full min-h-0 flex-col border-b border-line md:border-b-0 md:border-r w-full md:w-[260px] lg:w-[320px] shrink-0 ${
+            isChatOpenOnMobile ? "hidden md:flex" : "flex"
           }`}
         >
           <div className="shrink-0 flex items-center justify-between border-b border-line px-4 py-3.5 sm:px-5">
@@ -1144,17 +1260,17 @@ export function Messenger({
                 autoComplete="off"
                 className="w-full rounded-lg border border-line bg-black/40 px-3 py-2 pl-8 text-[16px] sm:text-xs text-paper placeholder:text-mute focus:border-paper focus:outline-none"
               />
-              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-mute">
-                🔍
+              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-mute">
+                <Search size={13} aria-hidden="true" />
               </span>
               {searchQuery ? (
                 <button
                   type="button"
                   onClick={() => handleSearchChange("")}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-mute hover:text-paper"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-mute hover:text-paper"
                 >
-                  ✕
+                  <X size={13} aria-hidden="true" />
                 </button>
               ) : null}
             </div>
@@ -1219,7 +1335,7 @@ export function Messenger({
               <div>
                 {conversations.length === 0 ? (
                   <div className="flex flex-col items-center justify-center p-8 text-center">
-                    <span className="text-3xl">💬</span>
+                    <MessageSquare size={26} className="text-mute" aria-hidden="true" />
                     <p className="mt-3 text-xs text-dim">No conversations yet.</p>
                     <p className="mt-1 text-[11px] text-mute">
                       Pick a panelist below to start chatting!
@@ -1324,9 +1440,35 @@ export function Messenger({
         {/* ================= RIGHT PANE (Chat Window) ================= */}
         <main
           className={`h-full min-h-0 flex-col bg-black/20 flex-1 min-w-0 overflow-hidden ${
-            !isChatOpenOnMobile ? "hidden lg:flex" : "flex"
+            !isChatOpenOnMobile ? "hidden md:flex" : "flex"
           }`}
         >
+          {sessionExpired ? (
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+              <span>Session updated or expired. Reload to reconnect realtime chat.</span>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mono rounded border border-amber-400/60 px-2.5 py-1 text-[9px] text-amber-100 hover:bg-amber-400/20"
+              >
+                Reload
+              </button>
+            </div>
+          ) : null}
+
+          {syncError ? (
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-200">
+              <span>{syncError}</span>
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                className="mono text-[9px] text-red-300 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+
           {activePartner ? (
             <>
               {/* Chat Header */}
@@ -1335,7 +1477,7 @@ export function Messenger({
                   <button
                     type="button"
                     onClick={handleBackToInbox}
-                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-white/5 px-2.5 py-1.5 text-xs text-paper hover:bg-white/10 active:scale-95 lg:hidden shrink-0"
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-white/5 px-2.5 py-1.5 text-xs text-paper hover:bg-white/10 active:scale-95 md:hidden shrink-0"
                     title="Back to inbox"
                   >
                     <span className="text-sm font-bold leading-none">←</span>
@@ -1380,6 +1522,17 @@ export function Messenger({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleBlock()}
+                    className={`mono rounded border px-2.5 py-1.5 text-[9px] transition-colors ${
+                      isBlockedByMe
+                        ? "border-red-500/60 bg-red-500/10 text-red-300 hover:bg-red-500/20"
+                        : "border-line text-mute hover:border-red-400 hover:text-red-300"
+                    }`}
+                  >
+                    {isBlockedByMe ? "Unblock" : "Block"}
+                  </button>
                   <Link
                     href={`/u/${activePartner.username}`}
                     className="mono rounded border border-line px-2.5 py-1.5 text-[9px] text-dim transition-colors hover:border-paper hover:text-paper"
@@ -1418,6 +1571,19 @@ export function Messenger({
                     </p>
                     <div className="mt-2 h-px w-16 bg-line" />
                   </div>
+
+                  {hasMoreMessages && !loadingMessages ? (
+                    <div className="flex justify-center pb-2">
+                      <button
+                        type="button"
+                        disabled={loadingOlder}
+                        onClick={() => void handleLoadOlder()}
+                        className="mono rounded border border-line bg-white/5 px-3 py-1.5 text-[9.5px] text-dim hover:border-paper hover:text-paper disabled:opacity-50"
+                      >
+                        {loadingOlder ? "Loading older..." : "Load older messages"}
+                      </button>
+                    </div>
+                  ) : null}
 
                   {loadingMessages ? (
                     <div className="flex justify-center p-6 text-xs text-mute">
@@ -1499,9 +1665,10 @@ export function Messenger({
                     <button
                       type="button"
                       onClick={() => setShowTitlePicker(false)}
-                      className="mono text-[9px] text-mute hover:text-paper"
+                      className="mono inline-flex items-center gap-1 text-[9px] text-mute hover:text-paper"
                     >
-                      Close ✕
+                      <span>Close</span>
+                      <X size={11} aria-hidden="true" />
                     </button>
                   </div>
 
@@ -1564,24 +1731,32 @@ export function Messenger({
                   <button
                     type="button"
                     onClick={() => setSelectedTitleSlug("")}
-                    className="mono text-[9px] text-mute hover:text-red-400 shrink-0 ml-2"
+                    className="mono inline-flex items-center gap-1 text-[9px] text-mute hover:text-red-400 shrink-0 ml-2"
                   >
-                    Remove ✕
+                    <span>Remove</span>
+                    <X size={11} aria-hidden="true" />
                   </button>
                 </div>
               ) : null}
 
               {/* Composer Bar */}
-              <div className="shrink-0 border-t border-line bg-black/85 backdrop-blur-md p-2.5 sm:p-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0.625rem))]">
+              {isBlockedByMe || hasBlockedMe ? (
+                <div className="shrink-0 border-t border-line bg-black/85 px-4 py-3 text-center text-xs text-mute">
+                  {isBlockedByMe
+                    ? "You blocked this user. Unblock them to send messages."
+                    : "You cannot send messages to this user."}
+                </div>
+              ) : (
+                <div className="shrink-0 border-t border-line bg-black/85 backdrop-blur-md p-2.5 sm:p-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0.625rem))]">
                 <form onSubmit={handleSendMessage} className="flex items-end gap-2">
                   <button
                     type="button"
                     onClick={() => setShowTitlePicker((prev) => !prev)}
                     title="Recommend Anime with Poster"
                     aria-label="Recommend anime title"
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-line bg-white/5 text-base transition-colors hover:border-paper hover:bg-white/10 active:scale-95"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-line bg-white/5 text-paper transition-colors hover:border-paper hover:bg-white/10 active:scale-95"
                   >
-                    🎬
+                    <PictureFrameIcon size={17} />
                   </button>
 
                   <div className="relative flex-1 min-w-0">
@@ -1643,11 +1818,12 @@ export function Messenger({
                   </button>
                 </form>
               </div>
+              )}
             </>
           ) : (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-              <div className="display grid h-20 w-20 place-items-center rounded-full border border-line/60 bg-black/40 text-3xl shadow-inner">
-                ✈️
+              <div className="display grid h-20 w-20 place-items-center rounded-full border border-line/60 bg-black/40 text-paper shadow-inner">
+                <DmPlaneIcon size={28} />
               </div>
               <h3 className="display mt-4 text-xl sm:text-2xl text-paper">
                 Your Messages

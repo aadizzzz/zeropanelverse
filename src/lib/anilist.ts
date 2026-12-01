@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import { titles, titleNodes, type TitleFormat, type TitleRow, type TitleTiers } from "@/db/schema";
 import { eq, or, sql } from "drizzle-orm";
+import { isAllowedPosterUrl } from "@/lib/security";
 
 export interface AniListMedia {
   id: number;
@@ -250,7 +251,7 @@ export async function searchAniList(params: {
   const query = `
     query ($search: String, $type: MediaType, $country: CountryCode, $page: Int, $perPage: Int) {
       Page(page: $page, perPage: $perPage) {
-        media(search: $search, type: $type, countryOfOrigin: $country, sort: POPULARITY_DESC) {
+        media(search: $search, type: $type, countryOfOrigin: $country, isAdult: false, sort: POPULARITY_DESC) {
           id
           title { romaji english native }
           format
@@ -297,7 +298,7 @@ export async function fetchAniListByQuery(searchName: string): Promise<AniListMe
   const query = `
     query ($search: String) {
       Page(page: 1, perPage: 1) {
-        media(search: $search, sort: POPULARITY_DESC) {
+        media(search: $search, isAdult: false, sort: POPULARITY_DESC) {
           id
           title { romaji english native }
           format
@@ -338,6 +339,7 @@ export async function fetchAniListByQuery(searchName: string): Promise<AniListMe
 export async function cacheAniListTitle(media: AniListMedia): Promise<TitleRow | null> {
   try {
     const transformed = transformAniListToTitle(media);
+    transformed.posterUrl = isAllowedPosterUrl(transformed.posterUrl);
 
     // Upsert into titles table
     const [inserted] = await db

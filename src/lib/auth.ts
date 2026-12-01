@@ -1,25 +1,38 @@
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { sessions, users, type ExperienceLevel, type User } from "@/db/schema";
 import { getAuth, hasNeonAuthConfig } from "@/lib/auth/server";
-import { getSignedStorageUrl } from "@/lib/storage";
+import { avatarUrlForUser } from "@/lib/storage";
+
+const scryptAsync = promisify(scrypt) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  keylen: number
+) => Promise<Buffer>;
 
 export const SESSION_COOKIE = "zpv_session";
 const SESSION_DAYS = 30;
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  const derived = scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${derived}`;
+  const derived = await scryptAsync(password, salt, 64);
+  return `${salt}:${derived.toString("hex")}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const [salt, key] = stored.split(":");
-  if (!salt || !key) return false;
-  const derived = scryptSync(password, salt, 64);
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  if (!stored || stored === "neon-auth-managed" || stored === "!disabled!") {
+    return false;
+  }
+  const parts = stored.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, key] = parts;
+  if (!salt || !key || !/^[a-f0-9]+$/i.test(key)) return false;
+
+  const derived = await scryptAsync(password, salt, 64);
   const expected = Buffer.from(key, "hex");
   if (expected.length !== derived.length) return false;
   return timingSafeEqual(derived, expected);
@@ -72,6 +85,33 @@ export type SessionUser = Pick<
   avatarUrl?: string | null;
 };
 
+export type PublicSelfUser = Pick<
+  SessionUser,
+  | "id"
+  | "username"
+  | "displayName"
+  | "experienceLevel"
+  | "spoilerMode"
+  | "avatarGlyph"
+  | "bio"
+  | "createdAt"
+  | "avatarUrl"
+>;
+
+export function toPublicSelfUser(user: SessionUser): PublicSelfUser {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    experienceLevel: user.experienceLevel,
+    spoilerMode: user.spoilerMode,
+    avatarGlyph: user.avatarGlyph,
+    bio: user.bio,
+    createdAt: user.createdAt,
+    avatarUrl: user.avatarUrl ?? null,
+  };
+}
+
 async function buildUniqueUsername(email: string, name?: string | null): Promise<string> {
   const raw = (name || email.split("@")[0] || "archivist")
     .toLowerCase()
@@ -88,7 +128,7 @@ async function buildUniqueUsername(email: string, name?: string | null): Promise
     .limit(1);
 
   if (existing.length === 0) return base;
-  return `${base.slice(0, 17)}_${randomUUID().slice(0, 5)}`;
+  return `${base.slice(0, 17)}_${randomUUID().slice(0, 6)}`;
 }
 
 async function resolveOrProvisionSessionUser(neonUser: {
@@ -124,31 +164,38 @@ async function resolveOrProvisionSessionUser(neonUser: {
     await db
       .update(users)
       .set({ neonAuthId: neonUser.id })
-      .where(eq(users.id, row.id));
+      .where(and(eq(users.id, row.id), isNull(users.neonAuthId)));
     row = { ...row, neonAuthId: neonUser.id };
   }
 
   if (!row) {
-    const username = await buildUniqueUsername(emailLower, neonUser.name);
-    const displayName = (neonUser.name || username).trim().slice(0, 40) || username;
-    const inserted = await db
-      .insert(users)
-      .values({
-        username,
-        email: emailLower,
-        displayName,
-        passwordHash: "neon-auth-managed",
-        experienceLevel: "beginner",
-        spoilerMode: "safe",
-        avatarGlyph: "零",
-        neonAuthId: neonUser.id,
-      })
-      .onConflictDoNothing()
-      .returning(selectFields);
+    let candidateUsername = await buildUniqueUsername(emailLower, neonUser.name);
+    const displayName = (neonUser.name || candidateUsername).trim().slice(0, 40) || candidateUsername;
 
-    if (inserted[0]) {
-      row = inserted[0];
-    } else {
+    for (let attempt = 0; attempt < 3 && !row; attempt++) {
+      if (attempt > 0) {
+        candidateUsername = `${candidateUsername.slice(0, 17)}_${randomUUID().slice(0, 6)}`;
+      }
+      const inserted = await db
+        .insert(users)
+        .values({
+          username: candidateUsername,
+          email: emailLower,
+          displayName,
+          passwordHash: "neon-auth-managed",
+          experienceLevel: "beginner",
+          spoilerMode: "safe",
+          avatarGlyph: "Z",
+          neonAuthId: neonUser.id,
+        })
+        .onConflictDoNothing()
+        .returning(selectFields);
+
+      if (inserted[0]) {
+        row = inserted[0];
+        break;
+      }
+
       rows = await db
         .select(selectFields)
         .from(users)
@@ -161,7 +208,7 @@ async function resolveOrProvisionSessionUser(neonUser: {
   }
 
   if (!row) return null;
-  const avatarUrl = await getSignedStorageUrl(row.avatarKey);
+  const avatarUrl = avatarUrlForUser(row.username, row.avatarKey);
   return { ...row, avatarUrl };
 }
 

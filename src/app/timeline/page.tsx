@@ -9,7 +9,7 @@ import { LEVELS, LEVEL_NAMES, LEVEL_RANK, levelFit, powerTier } from "@/lib/lens
 import { PowerSpark } from "@/components/PowerSpark";
 
 import type { Metadata } from "next";
-import { SITE_URL, generateBreadcrumbSchema } from "@/lib/seo";
+import { SITE_URL, generateBreadcrumbSchema, safeJsonLd } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
 
@@ -164,7 +164,7 @@ export default async function TimelinePage({
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-16">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema) }}
       />
       <div className="mono flex items-center gap-3 text-[9px] text-mute">
         <span className="h-px w-10 bg-paper/40" />

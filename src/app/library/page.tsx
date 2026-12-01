@@ -9,8 +9,9 @@ import { LibraryFilters } from "@/components/LibraryFilters";
 import { UserSearchResultCard, type SearchUserResult } from "@/components/UserSearchResultCard";
 
 import type { Metadata } from "next";
-import { SITE_URL, generateBreadcrumbSchema } from "@/lib/seo";
+import { SITE_URL, generateBreadcrumbSchema, safeJsonLd } from "@/lib/seo";
 import { searchAniList, cacheAniListTitle } from "@/lib/anilist";
+import { escapeLikePattern } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -71,9 +72,10 @@ export default async function LibraryPage({
   const sort = read("sort") || "popularity";
 
   // ================= 1. Build Titles Query =================
+  const safeQ = q.slice(0, 64);
   const titleConditions: SQL[] = [];
-  if (q) {
-    const like = `%${q}%`;
+  if (safeQ) {
+    const like = `%${escapeLikePattern(safeQ)}%`;
     const search = or(
       ilike(titles.name, like),
       ilike(titles.altName, like),
@@ -114,9 +116,9 @@ export default async function LibraryPage({
 
   // ================= 2. Build Users Query =================
   const userConditions: SQL[] = [];
-  if (q) {
-    const cleanQ = (q.startsWith("@") ? q.slice(1) : q).trim();
-    const cleanLike = `%${cleanQ}%`;
+  if (safeQ) {
+    const cleanQ = (safeQ.startsWith("@") ? safeQ.slice(1) : safeQ).trim();
+    const cleanLike = `%${escapeLikePattern(cleanQ)}%`;
     const userSearch = or(
       ilike(users.username, cleanLike),
       ilike(users.displayName, cleanLike),
@@ -133,10 +135,10 @@ export default async function LibraryPage({
 
   const userOrderBy =
     sort === "rating"
-      ? desc(sql`(select count(*)::int from ${panels} where ${panels.userId} = ${users.id})`)
+      ? desc(sql`(select count(*)::int from panels p where p.user_id = users.id)`)
       : sort === "az"
         ? asc(users.displayName)
-        : desc(sql`(select count(*)::int from ${follows} where ${follows.followingId} = ${users.id})`);
+        : desc(sql`(select count(*)::int from follows f where f.following_id = users.id)`);
 
   let rows: any[] = [];
   let genres: string[] = [];
@@ -145,7 +147,7 @@ export default async function LibraryPage({
 
   try {
     const [dbTitles, allGenres, dbUsers, currentUserFollows, formatRows] = await Promise.all([
-      db.select().from(titles).where(titleWhere).orderBy(titleOrderBy),
+      db.select().from(titles).where(titleWhere).orderBy(titleOrderBy).limit(48),
       db.select({ genres: titles.genres }).from(titles),
       // Query users whenever q is entered, or tab is "users", or tab is "all"
       q || tab === "users"
@@ -363,7 +365,7 @@ export default async function LibraryPage({
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-16">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema) }}
       />
       <div className="mono flex flex-wrap items-center gap-3 text-[9px] text-mute">
         <span className="h-px w-10 bg-paper/40" />

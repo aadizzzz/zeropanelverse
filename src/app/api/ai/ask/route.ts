@@ -1,24 +1,55 @@
 import { NextResponse } from "next/server";
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db";
 import { panels, titleNodes, titles } from "@/db/schema";
-import { ensureSeeded } from "@/lib/db-init";
-import { normalizeLens } from "@/lib/lens-shared";
 import { askTitleAI } from "@/lib/ai-gateway";
+import { getCurrentUser } from "@/lib/auth";
+import { ensureSeeded } from "@/lib/db-init";
+import { getLens } from "@/lib/lens";
+import { hasOpenAccess } from "@/lib/lens-shared";
+import { consumeRateLimit } from "@/lib/rate-limit";
+import { isSameOriginRequest } from "@/lib/security";
+
+const askSchema = z.object({
+  titleSlug: z.string().trim().min(1).max(120),
+  question: z.string().trim().min(3).max(500),
+  model: z.string().trim().max(80).optional(),
+});
 
 export async function POST(request: Request) {
-  try {
-    await ensureSeeded();
-    const body = (await request.json().catch(() => ({}))) as {
-      titleSlug?: string;
-      question?: string;
-      level?: string;
-      model?: string;
-    };
+  if (!isSameOriginRequest(request)) {
+    return NextResponse.json({ ok: false, error: "Forbidden origin" }, { status: 403 });
+  }
 
-    const titleSlug = typeof body.titleSlug === "string" ? body.titleSlug.trim() : "";
-    const question = typeof body.question === "string" ? body.question.trim() : "";
-    if (!titleSlug || question.length < 3 || question.length > 500) {
+  try {
+    const user = await getCurrentUser();
+    if (!user) {
+      return NextResponse.json(
+        { ok: false, error: "Please log in to ask Archive AI." },
+        { status: 401 }
+      );
+    }
+
+    const rate = await consumeRateLimit({
+      key: `ai:ask:user:${user.id}`,
+      limit: 12,
+      windowSeconds: 900,
+    });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Rate limit reached. Please wait ${rate.retryAfterSec}s before asking again.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    await ensureSeeded();
+    const rawBody = await request.json().catch(() => null);
+    const parsed = askSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
         {
           ok: false,
@@ -28,7 +59,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const lens = normalizeLens(body.level, undefined);
+    const { titleSlug, question, model } = parsed.data;
+    const lens = await getLens(user);
+    const openAccess = hasOpenAccess(lens);
 
     const [title] = await db
       .select({
@@ -52,35 +85,39 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: "Title not found." }, { status: 404 });
     }
 
-    const nodes = await db
-      .select({
-        label: titleNodes.label,
-        kind: titleNodes.kind,
-        units: titleNodes.units,
-        unit: titleNodes.unit,
-        chronoOrder: titleNodes.chronoOrder,
-        blurb: titleNodes.blurb,
-      })
-      .from(titleNodes)
-      .where(eq(titleNodes.titleId, title.id))
-      .orderBy(asc(titleNodes.chronoOrder))
-      .limit(6);
-
-    const topPanels = await db
-      .select({
-        kind: panels.kind,
-        headline: panels.headline,
-        spoilerFree: panels.spoilerFree,
-      })
-      .from(panels)
-      .where(eq(panels.titleId, title.id))
-      .orderBy(desc(panels.createdAt))
-      .limit(4);
-
-    const visiblePanels =
-      lens.level === "beginner"
-        ? topPanels.filter((p) => p.spoilerFree)
-        : topPanels;
+    const [nodes, topPanels] = await Promise.all([
+      db
+        .select({
+          label: titleNodes.label,
+          kind: titleNodes.kind,
+          units: titleNodes.units,
+          unit: titleNodes.unit,
+          chronoOrder: titleNodes.chronoOrder,
+        })
+        .from(titleNodes)
+        .where(eq(titleNodes.titleId, title.id))
+        .orderBy(asc(titleNodes.chronoOrder))
+        .limit(6),
+      db
+        .select({
+          kind: panels.kind,
+          room: panels.room,
+          headline: panels.headline,
+          spoilerFree: panels.spoilerFree,
+        })
+        .from(panels)
+        .where(
+          openAccess
+            ? eq(panels.titleId, title.id)
+            : and(
+                eq(panels.titleId, title.id),
+                eq(panels.room, "lounge"),
+                eq(panels.spoilerFree, true)
+              )
+        )
+        .orderBy(desc(panels.createdAt))
+        .limit(4),
+    ]);
 
     const contextSummary = [
       `Name: ${title.name} (${title.format}, ${title.year}, genres: ${title.genres.join(", ")})`,
@@ -89,14 +126,11 @@ export async function POST(request: Request) {
       `Synopsis: ${title.synopsis}`,
       nodes.length > 0
         ? `Chronology nodes: ${nodes
-            .map(
-              (n) =>
-                `${n.chronoOrder}. ${n.label} [${n.kind}] (${n.units} ${n.unit})`
-            )
+            .map((n) => `${n.chronoOrder}. ${n.label} [${n.kind}] (${n.units} ${n.unit})`)
             .join("; ")}`
         : "",
-      visiblePanels.length > 0
-        ? `Community panels: ${visiblePanels.map((p) => `[${p.kind}] ${p.headline}`).join("; ")}`
+      topPanels.length > 0
+        ? `Community panels: ${topPanels.map((p) => `[${p.kind}] ${p.headline}`).join("; ")}`
         : "",
     ]
       .filter(Boolean)
@@ -108,7 +142,7 @@ export async function POST(request: Request) {
       question,
       level: lens.level,
       contextSummary,
-      modelId: typeof body.model === "string" ? body.model : undefined,
+      modelId: model,
     });
 
     return NextResponse.json(aiRes, { status: aiRes.status });

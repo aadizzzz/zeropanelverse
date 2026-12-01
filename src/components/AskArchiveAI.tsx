@@ -1,14 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import type { ExperienceLevel } from "@/db/schema";
 
 interface GatewayModel {
   id: string;
   provider?: string;
   enabled: boolean;
-  unavailableReason?: string;
-  recoveryUrl?: string;
 }
 
 interface ModelsResponse {
@@ -17,7 +16,6 @@ interface ModelsResponse {
   totalModels: number;
   enabledModels: number;
   unavailableReason: string | null;
-  recoveryUrl: string | null;
   models: GatewayModel[];
 }
 
@@ -25,10 +23,12 @@ export function AskArchiveAI({
   titleSlug,
   titleName,
   level,
+  isAuthenticated = true,
 }: {
   titleSlug: string;
   titleName: string;
   level: ExperienceLevel;
+  isAuthenticated?: boolean;
 }) {
   const [catalog, setCatalog] = useState<ModelsResponse | null>(null);
   const [selectedModel, setSelectedModel] = useState("openai/gpt-4o-mini");
@@ -38,7 +38,7 @@ export function AskArchiveAI({
   const [errorState, setErrorState] = useState<{
     message: string;
     code?: string;
-    recoveryUrl?: string;
+    requiresLogin?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -81,24 +81,22 @@ export function AskArchiveAI({
         body: JSON.stringify({
           titleSlug,
           question: trimmed,
-          level,
           model: selectedModel,
         }),
       });
-      const json = (await res.json()) as {
+      const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         answer?: string;
         error?: string;
         code?: string;
-        recoveryUrl?: string;
       };
-      if (json.ok && json.answer) {
+      if (res.ok && json.ok && json.answer) {
         setAnswer(json.answer);
       } else {
         setErrorState({
-          message: json.error || "AI Gateway request did not complete.",
+          message: json.error || "Archive AI request did not complete.",
           code: json.code,
-          recoveryUrl: json.recoveryUrl,
+          requiresLogin: res.status === 401,
         });
       }
     } catch {
@@ -119,7 +117,7 @@ export function AskArchiveAI({
     <section className="mx-auto max-w-7xl px-4 pb-10 sm:px-6">
       <div className="border border-line bg-ink-raise p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-          <div>
+          <div className="min-w-0">
             <p className="mono text-[9.5px] uppercase tracking-wider text-mute">
               Neon AI Gateway · Lens-Aware Briefings
             </p>
@@ -136,8 +134,7 @@ export function AskArchiveAI({
                 </span>
               ) : (
                 <span className="mono border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[9.5px] text-amber-300">
-                  {catalog.totalModels} models indexed ·{" "}
-                  {catalog.unavailableReason || "credits required"}
+                  {catalog.totalModels} models indexed
                 </span>
               )
             ) : (
@@ -148,39 +145,54 @@ export function AskArchiveAI({
           </div>
         </div>
 
-        <form onSubmit={handleAsk} className="mt-4 flex flex-col gap-3">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <select
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="mono border border-line bg-ink px-3 py-2 text-[11px] text-paper focus:border-paper focus:outline-none sm:w-64"
-              aria-label="Select AI Gateway model"
+        {!isAuthenticated ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-line bg-ink p-4">
+            <p className="text-[13px] text-dim">
+              Sign in with a verified account to ask lens-filtered questions about {titleName}.
+            </p>
+            <Link
+              href={`/login?next=${encodeURIComponent(`/title/${titleSlug}`)}`}
+              className="mono border border-paper bg-paper px-4 py-2 text-[10px] text-ink transition-opacity hover:opacity-85"
             >
-              {featuredModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.id}
-                  {m.enabled ? "" : " (credits required)"}
-                </option>
-              ))}
-            </select>
-
-            <input
-              type="text"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder={`Ask about ${titleName} (${level} spoiler lens)...`}
-              className="flex-1 border border-line bg-ink px-3.5 py-2 text-sm text-paper placeholder:text-mute focus:border-paper focus:outline-none"
-            />
-
-            <button
-              type="submit"
-              disabled={loading || question.trim().length < 3}
-              className="mono border border-paper bg-paper px-5 py-2 text-[10.5px] text-ink transition-colors hover:bg-paper/90 disabled:opacity-40"
-            >
-              {loading ? "Querying Gateway…" : "Ask Archive"}
-            </button>
+              Log in to ask Archive AI
+            </Link>
           </div>
-        </form>
+        ) : (
+          <form onSubmit={handleAsk} className="mt-4 flex flex-col gap-3">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <select
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                className="mono border border-line bg-ink px-3 py-2 text-[16px] sm:w-52 sm:text-[11px] lg:w-64 text-paper focus:border-paper focus:outline-none"
+                aria-label="Select AI Gateway model"
+              >
+                {featuredModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                    {m.enabled ? "" : " (credits required)"}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                maxLength={500}
+                placeholder={`Ask about ${titleName} (${level} spoiler lens)...`}
+                className="min-w-0 flex-1 border border-line bg-ink px-3.5 py-2 text-[16px] sm:text-sm text-paper placeholder:text-mute focus:border-paper focus:outline-none"
+              />
+
+              <button
+                type="submit"
+                disabled={loading || question.trim().length < 3}
+                className="mono border border-paper bg-paper px-5 py-2 text-[10.5px] text-ink transition-colors hover:bg-paper/90 disabled:opacity-40"
+              >
+                {loading ? "Querying Gateway…" : "Ask Archive"}
+              </button>
+            </div>
+          </form>
+        )}
 
         {answer && (
           <div className="mt-4 border border-line bg-ink p-4">
@@ -196,16 +208,14 @@ export function AskArchiveAI({
         {errorState && (
           <div className="mt-4 border border-amber-500/40 bg-amber-500/5 p-4 text-[12.5px] text-amber-200">
             <p>{errorState.message}</p>
-            {errorState.recoveryUrl && (
-              <p className="mt-1.5">
-                <a
-                  href={errorState.recoveryUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mono text-[10px] underline hover:text-paper"
+            {errorState.requiresLogin && (
+              <p className="mt-2">
+                <Link
+                  href={`/login?next=${encodeURIComponent(`/title/${titleSlug}`)}`}
+                  className="mono text-[10px] underline text-paper"
                 >
-                  Open Neon Organization Billing Console →
-                </a>
+                  Log in to continue
+                </Link>
               </p>
             )}
           </div>

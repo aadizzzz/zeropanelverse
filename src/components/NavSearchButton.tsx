@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Search } from "lucide-react";
 import { QuickSearchModal } from "@/components/QuickSearchModal";
 
 export function NavSearchButton({ isLoggedIn = false }: { isLoggedIn?: boolean }) {
@@ -8,7 +9,12 @@ export function NavSearchButton({ isLoggedIn = false }: { isLoggedIn?: boolean }
   const [isMac, setIsMac] = useState(false);
 
   useEffect(() => {
-    setIsMac(typeof navigator !== "undefined" && /(Mac|iPhone|iPod|iPad)/i.test(navigator.userAgent));
+    queueMicrotask(() => {
+      setIsMac(
+        typeof navigator !== "undefined" &&
+          /(Mac|iPhone|iPod|iPad)/i.test(navigator.userAgent)
+      );
+    });
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // Cmd+K or Ctrl+K or '/' (when not inside an input/textarea)
@@ -34,7 +40,7 @@ export function NavSearchButton({ isLoggedIn = false }: { isLoggedIn?: boolean }
         className="group flex items-center gap-2 border border-line bg-white/[0.03] px-2.5 py-1.5 text-[10px] text-dim transition-all hover:border-paper hover:bg-white/[0.07] hover:text-paper"
         title="Search titles, anime, manga, and panelists (Ctrl+K or /)"
       >
-        <span className="text-xs text-mute group-hover:text-paper">🔍</span>
+        <Search size={13} className="text-mute group-hover:text-paper" aria-hidden="true" />
         <span className="mono">Search</span>
         <kbd className="mono hidden rounded border border-line bg-white/5 px-1.5 py-0.5 text-[8px] text-mute group-hover:border-paper/40 group-hover:text-paper sm:inline-block">
           {isMac ? "⌘K" : "Ctrl+K"}

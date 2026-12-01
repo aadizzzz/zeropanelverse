@@ -19,7 +19,7 @@ export function NavLinks({ vertical = false }: { vertical?: boolean }) {
       className={
         vertical
           ? "flex flex-col gap-1 border-t border-line pt-3"
-          : "hidden items-center gap-1 md:flex"
+          : "hidden items-center gap-1 lg:flex"
       }
     >
       {LINKS.map((link) => {
