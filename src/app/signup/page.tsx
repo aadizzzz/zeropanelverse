@@ -41,7 +41,7 @@ export default async function SignupPage() {
         </Link>
         <h1 className="display mt-6 text-4xl text-paper sm:text-5xl">Create your panel</h1>
         <p className="mono mt-3 text-[9px] text-mute">
-          free · no email verification · instant access
+          free · email OTP verification · instant spoiler-safe archive
         </p>
         <div className="mt-8">
           <AuthPanel mode="signup" />

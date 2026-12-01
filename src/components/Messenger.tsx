@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useLiveQuery } from "@neon/realtime-react";
 import type { SessionUser } from "@/lib/auth";
+import type { LiveDirectMessageRow } from "@/lib/realtime-queries";
 
 export type PartnerInfo = {
   id: number;
@@ -50,14 +52,83 @@ const LEVEL_COLORS: Record<string, string> = {
   elite: "border-amber-500/40 text-amber-400 bg-amber-500/10",
 };
 
+type SealedDirectMessageQuery = NonNullable<
+  Parameters<typeof useLiveQuery<LiveDirectMessageRow>>[0]
+>;
+
+function LiveInboxSubscriber({
+  sealedQuery,
+  refreshQuery,
+  onUpdate,
+  onStatusChange,
+}: {
+  sealedQuery: SealedDirectMessageQuery;
+  refreshQuery: () => Promise<SealedDirectMessageQuery>;
+  onUpdate: (rows: LiveDirectMessageRow[]) => void;
+  onStatusChange: (status: string) => void;
+}) {
+  const { data, status } = useLiveQuery(sealedQuery, { refreshQuery });
+
+  useEffect(() => {
+    onStatusChange(status);
+  }, [status, onStatusChange]);
+
+  useEffect(() => {
+    if (Array.isArray(data)) {
+      onUpdate(data);
+    }
+  }, [data, onUpdate]);
+
+  return null;
+}
+
+function LiveThreadSubscriber({
+  sealedQuery,
+  refreshQuery,
+  onRows,
+  onBindAwaitTxId,
+}: {
+  sealedQuery: SealedDirectMessageQuery;
+  refreshQuery: () => Promise<SealedDirectMessageQuery>;
+  onRows: (rows: LiveDirectMessageRow[]) => void;
+  onBindAwaitTxId: (
+    fn: ((txid: string, timeoutMs?: number) => Promise<void>) | null
+  ) => void;
+}) {
+  const { data, utils } = useLiveQuery(sealedQuery, { refreshQuery });
+
+  useEffect(() => {
+    onBindAwaitTxId(utils?.awaitTxId ?? null);
+    return () => {
+      onBindAwaitTxId(null);
+    };
+  }, [utils, onBindAwaitTxId]);
+
+  useEffect(() => {
+    if (Array.isArray(data)) {
+      onRows(data);
+    }
+  }, [data, onRows]);
+
+  return null;
+}
+
 export function Messenger({
   currentUser,
   initialWithUsername,
   availableTitles,
+  realtimeEnabled = false,
+  initialSealedInbox = null,
+  initialSealedThread = null,
+  initialPartnerId = null,
 }: {
   currentUser: SessionUser;
   initialWithUsername?: string;
   availableTitles: QuickTitle[];
+  realtimeEnabled?: boolean;
+  initialSealedInbox?: unknown;
+  initialSealedThread?: unknown;
+  initialPartnerId?: number | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -76,10 +147,34 @@ export function Messenger({
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sealedInbox, setSealedInbox] = useState<SealedDirectMessageQuery | null>(
+    (initialSealedInbox as SealedDirectMessageQuery | null) ?? null
+  );
+  const [sealedThreadEntry, setSealedThreadEntry] = useState<{
+    partnerId: number;
+    query: SealedDirectMessageQuery;
+  } | null>(
+    initialPartnerId && initialSealedThread
+      ? {
+          partnerId: initialPartnerId,
+          query: initialSealedThread as SealedDirectMessageQuery,
+        }
+      : null
+  );
+  const [realtimeStatus, setRealtimeStatus] = useState<string>(
+    realtimeEnabled ? "connecting" : "polling"
+  );
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const activePartnerRef = useRef<PartnerInfo | null>(activePartner);
+  const awaitTxIdRef = useRef<((txid: string, timeoutMs?: number) => Promise<void>) | null>(
+    null
+  );
+  const titleMap = useMemo(
+    () => new Map(availableTitles.map((t) => [t.slug, t])),
+    [availableTitles]
+  );
 
   useEffect(() => {
     activePartnerRef.current = activePartner;
@@ -260,98 +355,139 @@ export function Messenger({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Real-time instant live push stream (< 30ms latency)
-  useEffect(() => {
-    let es: EventSource | null = null;
-    let isMounted = true;
-    let retryTimeout: NodeJS.Timeout | null = null;
-
-    function connectSSE() {
-      try {
-        es = new EventSource("/api/messages/stream");
-
-        es.addEventListener("message", (event) => {
-          if (!isMounted) return;
-          try {
-            const data = JSON.parse(event.data);
-            if (data?.type === "new_message" && data.message) {
-              const liveMsg: MessageItem = data.message;
-
-              // 1. If message belongs to active conversation, append immediately!
-              const currentPartner = activePartnerRef.current;
-              if (
-                currentPartner &&
-                (liveMsg.senderId === currentPartner.id || liveMsg.receiverId === currentPartner.id)
-              ) {
-                setMessages((prev) => {
-                  const exists = prev.some((m) => m.id === liveMsg.id);
-                  if (exists) return prev;
-                  // Auto-advance scroll if user is watching near bottom
-                  setTimeout(() => scrollToBottom(true, false), 30);
-                  return [...prev, liveMsg];
-                });
-              }
-
-              // 2. Update inbox threads list immediately
-              const otherUserId =
-                liveMsg.senderId === currentUser.id ? liveMsg.receiverId : liveMsg.senderId;
-
-              setConversations((prev) => {
-                const idx = prev.findIndex((c) => c.partner.id === otherUserId);
-                if (idx !== -1) {
-                  const existing = prev[idx];
-                  const isCurrentActive = currentPartner?.id === otherUserId;
-                  const updated = {
-                    ...existing,
-                    lastMessage: liveMsg.content,
-                    lastMessageAt: liveMsg.createdAt,
-                    isOutgoing: liveMsg.senderId === currentUser.id,
-                    unreadCount: isCurrentActive
-                      ? 0
-                      : liveMsg.senderId !== currentUser.id
-                        ? existing.unreadCount + 1
-                        : existing.unreadCount,
-                  };
-                  const rest = prev.filter((_, i) => i !== idx);
-                  return [updated, ...rest];
-                } else {
-                  void refreshInbox();
-                  return prev;
-                }
-              });
-            }
-          } catch (parseErr) {
-            console.warn("SSE message parse error:", parseErr);
-          }
-        });
-
-        es.onerror = () => {
-          // EventSource handles standard reconnection automatically
-        };
-      } catch (err) {
-        if (isMounted) {
-          retryTimeout = setTimeout(connectSSE, 5000);
-        }
+  const fetchSealedLiveQuery = useCallback(
+    async (mode: "inbox" | "thread", partnerId?: number): Promise<SealedDirectMessageQuery> => {
+      const res = await fetch("/api/messages/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, partnerId }),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to seal ${mode} live query`);
       }
+      const data = (await res.json()) as { sealedQuery?: SealedDirectMessageQuery };
+      if (!data.sealedQuery) {
+        throw new Error(`Missing sealedQuery in ${mode} response`);
+      }
+      return data.sealedQuery;
+    },
+    []
+  );
+
+  const refreshInboxSeal = useCallback(async () => {
+    const sealed = await fetchSealedLiveQuery("inbox");
+    setSealedInbox(sealed);
+    return sealed;
+  }, [fetchSealedLiveQuery]);
+
+  const refreshThreadSeal = useCallback(async () => {
+    const pid = activePartnerRef.current?.id;
+    if (!pid) {
+      throw new Error("No active partner to refresh thread query");
     }
+    const sealed = await fetchSealedLiveQuery("thread", pid);
+    setSealedThreadEntry({ partnerId: pid, query: sealed });
+    return sealed;
+  }, [fetchSealedLiveQuery]);
 
-    connectSSE();
+  const bindAwaitTxId = useCallback(
+    (fn: ((txid: string, timeoutMs?: number) => Promise<void>) | null) => {
+      awaitTxIdRef.current = fn;
+    },
+    []
+  );
 
+  // Seal active thread live query when partner changes (async only)
+  useEffect(() => {
+    if (!realtimeEnabled || !activePartner) return;
+    if (activePartner.id === initialPartnerId && initialSealedThread) return;
+    if (sealedThreadEntry?.partnerId === activePartner.id) return;
+
+    const partnerId = activePartner.id;
+    let cancelled = false;
+    void fetchSealedLiveQuery("thread", partnerId)
+      .then((sealed) => {
+        if (!cancelled) {
+          setSealedThreadEntry({ partnerId, query: sealed });
+        }
+      })
+      .catch(() => {
+        // Fallback polling continues smoothly if seal call fails transiently
+      });
     return () => {
-      isMounted = false;
-      if (retryTimeout) clearTimeout(retryTimeout);
-      if (es) es.close();
+      cancelled = true;
     };
-  }, [currentUser.id, scrollToBottom, refreshInbox]);
+  }, [
+    activePartner,
+    realtimeEnabled,
+    initialPartnerId,
+    initialSealedThread,
+    sealedThreadEntry?.partnerId,
+    fetchSealedLiveQuery,
+  ]);
 
-  // Fallback background sync every 12s: ensures parity if device temporarily went offline
+  const activeSealedThread =
+    activePartner && sealedThreadEntry?.partnerId === activePartner.id
+      ? sealedThreadEntry.query
+      : null;
+
+  // Handle Neon Realtime live thread rows
+  const handleLiveThreadRows = useCallback(
+    (rows: LiveDirectMessageRow[]) => {
+      const currentPartner = activePartnerRef.current;
+      if (!currentPartner) return;
+
+      const filtered = rows.filter(
+        (r) =>
+          (r.sender_id === currentUser.id && r.receiver_id === currentPartner.id) ||
+          (r.sender_id === currentPartner.id && r.receiver_id === currentUser.id)
+      );
+
+      const mapped: MessageItem[] = filtered.map((r) => ({
+        id: r.id,
+        senderId: r.sender_id,
+        receiverId: r.receiver_id,
+        content: r.content,
+        titleSlug: r.title_slug,
+        read: r.read,
+        createdAt:
+          r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+        titleCard: r.title_slug ? titleMap.get(r.title_slug) ?? null : null,
+      }));
+
+      setMessages((prev) => {
+        if (
+          prev.length === mapped.length &&
+          prev.every((m, idx) => m.id === mapped[idx]?.id && m.read === mapped[idx]?.read)
+        ) {
+          return prev;
+        }
+        if (mapped.length > prev.length) {
+          setTimeout(() => scrollToBottom(true, false), 30);
+        }
+        return mapped;
+      });
+    },
+    [currentUser.id, titleMap, scrollToBottom]
+  );
+
+  const handleLiveInboxRows = useCallback(
+    (rows: LiveDirectMessageRow[]) => {
+      if (rows.length > 0) {
+        void refreshInbox();
+      }
+    },
+    [refreshInbox]
+  );
+
+  // Safety background sync every 25s
   useEffect(() => {
     const timer = setInterval(() => {
       void refreshInbox();
       if (activePartnerRef.current) {
         void fetchMessages(activePartnerRef.current.id, true);
       }
-    }, 12000);
+    }, 25000);
 
     return () => clearInterval(timer);
   }, [refreshInbox, fetchMessages]);
@@ -421,6 +557,9 @@ export function Messenger({
           setMessages((prev) =>
             prev.map((m) => (m.id === tempId ? { ...m, id: data.message.id } : m)),
           );
+          if (data.txid && awaitTxIdRef.current) {
+            await awaitTxIdRef.current(String(data.txid), 10000).catch(() => null);
+          }
         }
       }
       void refreshInbox();
@@ -485,6 +624,23 @@ export function Messenger({
           : "mx-auto max-w-6xl px-2 py-4 sm:px-6 sm:py-8"
       }
     >
+      {realtimeEnabled && sealedInbox ? (
+        <LiveInboxSubscriber
+          sealedQuery={sealedInbox}
+          refreshQuery={refreshInboxSeal}
+          onUpdate={handleLiveInboxRows}
+          onStatusChange={setRealtimeStatus}
+        />
+      ) : null}
+      {realtimeEnabled && activePartner && activeSealedThread ? (
+        <LiveThreadSubscriber
+          key={activePartner.id}
+          sealedQuery={activeSealedThread}
+          refreshQuery={refreshThreadSeal}
+          onRows={handleLiveThreadRows}
+          onBindAwaitTxId={bindAwaitTxId}
+        />
+      ) : null}
       {/* Container simulating Instagram Direct Web Interface */}
       <div
         className={`panel grain bg-ink/90 shadow-2xl backdrop-blur-xl ${
@@ -503,8 +659,17 @@ export function Messenger({
           {/* Header */}
           <div className="flex items-center justify-between border-b border-line px-4 py-3.5 sm:px-5">
             <div className="flex items-center gap-2.5">
-              <span className="display grid h-8 w-8 place-items-center bg-paper text-xs font-bold text-ink">
-                {currentUser.avatarGlyph}
+              <span className="display grid h-8 w-8 place-items-center overflow-hidden bg-paper text-xs font-bold text-ink">
+                {currentUser.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={currentUser.avatarUrl}
+                    alt={currentUser.displayName}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  currentUser.avatarGlyph
+                )}
               </span>
               <div>
                 <span className="display block text-sm font-semibold tracking-tight text-paper">
@@ -514,8 +679,14 @@ export function Messenger({
               </div>
             </div>
             <div className="mono flex items-center gap-1.5 rounded-full border border-paper/20 bg-paper/5 px-2.5 py-1 text-[9px] text-paper">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-              <span>Direct · Live</span>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  realtimeStatus === "ready" || realtimeStatus === "connected"
+                    ? "animate-pulse bg-emerald-400"
+                    : "bg-amber-400"
+                }`}
+              />
+              <span>{realtimeEnabled ? `Live · ${realtimeStatus}` : "Direct · Live"}</span>
             </div>
           </div>
 

@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { follows, panels, titles, users, watchlist, type ExperienceLevel } from "@/db/schema";
 import { ensureSeeded } from "@/lib/db-init";
 import { LEVEL_LABELS, getCurrentUser } from "@/lib/auth";
+import { getSignedStorageUrl } from "@/lib/storage";
 import { ProfileHeaderActions } from "@/components/ProfileFollowButton";
 import { ProfileFeedTabs } from "@/components/ProfileFeedTabs";
 
@@ -236,6 +237,9 @@ export default async function PublicProfilePage({
   }
 
   const isOwnProfile = currentUser ? currentUser.id === profile.id : false;
+  const profileAvatarUrl = profile?.avatarKey
+    ? await getSignedStorageUrl(profile.avatarKey)
+    : null;
   const profileSchema = generateProfileSchema(profile);
   const breadcrumbSchema = generateBreadcrumbSchema([
     { name: "Home", path: "/" },
@@ -258,8 +262,17 @@ export default async function PublicProfilePage({
         <div className="tex-halftone absolute inset-0 opacity-20" />
         <div className="relative flex flex-col gap-6 sm:flex-row sm:items-center">
           {/* Avatar Glyph */}
-          <span className="display grid h-24 w-24 shrink-0 place-items-center border border-paper/40 bg-ink text-4xl text-paper shadow-lg">
-            {profile.avatarGlyph}
+          <span className="display grid h-24 w-24 shrink-0 place-items-center overflow-hidden border border-paper/40 bg-ink text-4xl text-paper shadow-lg">
+            {profileAvatarUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={profileAvatarUrl}
+                alt={profile.displayName}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              profile.avatarGlyph
+            )}
           </span>
 
           {/* Details */}

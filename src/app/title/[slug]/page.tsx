@@ -18,6 +18,7 @@ import { getLens } from "@/lib/lens";
 import { LEVEL_NAMES, SPOILER_NAMES, canSee, hasOpenAccess, levelFit } from "@/lib/lens-shared";
 import { PosterArt } from "@/components/PosterArt";
 import { TierPanels } from "@/components/TierPanels";
+import { AskArchiveAI } from "@/components/AskArchiveAI";
 import { PanelThread, type PanelItem } from "@/components/PanelThread";
 import { WatchlistControls } from "@/components/WatchlistControls";
 import { TitleCard } from "@/components/TitleCard";
@@ -667,6 +668,13 @@ export default async function TitlePage({ params }: { params: Promise<{ slug: st
               synopsis={title.synopsis}
             />
           </section>
+
+          {/* Neon AI Gateway lens-aware guide */}
+          <AskArchiveAI
+            titleSlug={title.slug}
+            titleName={title.name}
+            level={lens.level}
+          />
 
           {/* community */}
           <PanelThread

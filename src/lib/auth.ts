@@ -1,9 +1,11 @@
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { sessions, users, type ExperienceLevel, type User } from "@/db/schema";
+import { auth } from "@/lib/auth/server";
+import { getSignedStorageUrl } from "@/lib/storage";
 
 export const SESSION_COOKIE = "zpv_session";
 const SESSION_DAYS = 30;
@@ -38,6 +40,11 @@ export async function createSession(userId: number): Promise<void> {
 }
 
 export async function destroySession(): Promise<void> {
+  try {
+    await auth.signOut();
+  } catch {
+    // Ignore upstream sign-out failure when clearing local cookies
+  }
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (token) {
@@ -55,33 +62,120 @@ export type SessionUser = Pick<
   | "experienceLevel"
   | "spoilerMode"
   | "avatarGlyph"
+  | "avatarKey"
+  | "neonAuthId"
   | "bio"
   | "createdAt"
->;
+> & {
+  avatarUrl?: string | null;
+};
+
+async function buildUniqueUsername(email: string, name?: string | null): Promise<string> {
+  const raw = (name || email.split("@")[0] || "archivist")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 18);
+  const base = raw.length >= 3 ? raw : `user_${raw || "zpv"}`;
+
+  const existing = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(sql`lower(${users.username}) = ${base}`)
+    .limit(1);
+
+  if (existing.length === 0) return base;
+  return `${base.slice(0, 17)}_${randomUUID().slice(0, 5)}`;
+}
+
+async function resolveOrProvisionSessionUser(neonUser: {
+  id: string;
+  email: string;
+  name?: string | null;
+}): Promise<SessionUser | null> {
+  const emailLower = neonUser.email.toLowerCase();
+  const selectFields = {
+    id: users.id,
+    username: users.username,
+    displayName: users.displayName,
+    email: users.email,
+    experienceLevel: users.experienceLevel,
+    spoilerMode: users.spoilerMode,
+    avatarGlyph: users.avatarGlyph,
+    avatarKey: users.avatarKey,
+    neonAuthId: users.neonAuthId,
+    bio: users.bio,
+    createdAt: users.createdAt,
+  };
+
+  let rows = await db
+    .select(selectFields)
+    .from(users)
+    .where(
+      sql`${users.neonAuthId} = ${neonUser.id} or lower(${users.email}) = ${emailLower}`
+    )
+    .limit(1);
+
+  let row = rows[0];
+  if (row && !row.neonAuthId) {
+    await db
+      .update(users)
+      .set({ neonAuthId: neonUser.id })
+      .where(eq(users.id, row.id));
+    row = { ...row, neonAuthId: neonUser.id };
+  }
+
+  if (!row) {
+    const username = await buildUniqueUsername(emailLower, neonUser.name);
+    const displayName = (neonUser.name || username).trim().slice(0, 40) || username;
+    const inserted = await db
+      .insert(users)
+      .values({
+        username,
+        email: emailLower,
+        displayName,
+        passwordHash: "neon-auth-managed",
+        experienceLevel: "beginner",
+        spoilerMode: "safe",
+        avatarGlyph: "零",
+        neonAuthId: neonUser.id,
+      })
+      .onConflictDoNothing()
+      .returning(selectFields);
+
+    if (inserted[0]) {
+      row = inserted[0];
+    } else {
+      rows = await db
+        .select(selectFields)
+        .from(users)
+        .where(
+          sql`${users.neonAuthId} = ${neonUser.id} or lower(${users.email}) = ${emailLower}`
+        )
+        .limit(1);
+      row = rows[0];
+    }
+  }
+
+  if (!row) return null;
+  const avatarUrl = await getSignedStorageUrl(row.avatarKey);
+  return { ...row, avatarUrl };
+}
 
 export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   if (!process.env.DATABASE_URL) return null;
   try {
-    const jar = await cookies();
-    const token = jar.get(SESSION_COOKIE)?.value;
-    if (!token) return null;
-    const rows = await db
-      .select({
-        id: users.id,
-        username: users.username,
-        displayName: users.displayName,
-        email: users.email,
-        experienceLevel: users.experienceLevel,
-        spoilerMode: users.spoilerMode,
-        avatarGlyph: users.avatarGlyph,
-        bio: users.bio,
-        createdAt: users.createdAt,
-      })
-      .from(sessions)
-      .innerJoin(users, eq(users.id, sessions.userId))
-      .where(and(eq(sessions.id, token), gt(sessions.expiresAt, new Date())))
-      .limit(1);
-    return rows[0] ?? null;
+    const { data } = await auth.getSession();
+    const neonUser = data?.user;
+    if (neonUser?.id && neonUser.email && neonUser.emailVerified === true) {
+      return await resolveOrProvisionSessionUser({
+        id: neonUser.id,
+        email: neonUser.email,
+        name: neonUser.name,
+      });
+    }
+    return null;
   } catch {
     return null;
   }

@@ -1,4 +1,4 @@
-import { neon } from "@neondatabase/serverless";
+import pg from "pg";
 import fs from "fs";
 import path from "path";
 
@@ -16,17 +16,23 @@ if (!dbUrl) {
   process.exit(0);
 }
 
-const sql = neon(dbUrl);
+const pool = new pg.Pool({
+  connectionString: dbUrl.replace("sslmode=require", "sslmode=verify-full"),
+});
 
 async function sync() {
-  const countRes = await sql`SELECT count(*) FROM titles;`;
-  console.log("Database connected! Current titles count:", countRes[0].count);
+  const countRes = await pool.query("SELECT count(*)::int AS count FROM titles;");
+  console.log("Database connected! Current titles count:", countRes.rows[0].count);
 
-  // Check if jujutsu-kaisen-culling-game exists
-  const existingJJK = await sql`SELECT id FROM titles WHERE slug = 'jujutsu-kaisen-culling-game';`;
-  console.log("JJK Culling Game in DB:", existingJJK.length > 0 ? "Exists" : "Missing");
+  const existingJJK = await pool.query(
+    "SELECT id FROM titles WHERE slug = 'jujutsu-kaisen-culling-game';",
+  );
+  console.log("JJK Culling Game in DB:", existingJJK.rows.length > 0 ? "Exists" : "Missing");
+  await pool.end();
 }
 
-sync().catch(err => {
+sync().catch(async (err) => {
   console.error("DB check failed:", err.message);
+  await pool.end().catch(() => {});
+  process.exit(1);
 });

@@ -1,10 +1,15 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { asc } from "drizzle-orm";
+import { asc, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { titles } from "@/db/schema";
+import { titles, users } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { ensureSeeded } from "@/lib/db-init";
+import { getRealtime, hasRealtimeConfig } from "@/lib/realtime";
+import {
+  buildInboxMessagesLiveQuery,
+  buildThreadMessagesLiveQuery,
+} from "@/lib/realtime-queries";
 import { Messenger } from "@/components/Messenger";
 
 export const dynamic = "force-dynamic";
@@ -53,17 +58,17 @@ export default async function MessagesPage({
 
           <div className="mt-8 border-t border-line/60 pt-6">
             <p className="mono text-[10px] text-mute">
-              Demo accounts available:{" "}
-              <Link href="/login" className="text-paper underline">
-                panelnewbie
+              Featured community profiles:{" "}
+              <Link href="/u/panelnewbie" className="text-paper underline">
+                @panelnewbie
               </Link>
               ,{" "}
-              <Link href="/login" className="text-paper underline">
-                midwatch_mira
+              <Link href="/u/midwatch_mira" className="text-paper underline">
+                @midwatch_mira
               </Link>
               ,{" "}
-              <Link href="/login" className="text-paper underline">
-                archivist_k
+              <Link href="/u/archivist_k" className="text-paper underline">
+                @archivist_k
               </Link>
             </p>
           </div>
@@ -103,11 +108,49 @@ export default async function MessagesPage({
     }));
   }
 
+  let initialSealedInbox: unknown = null;
+  let initialSealedThread: unknown = null;
+  let initialPartnerId: number | null = null;
+  const realtimeEnabled = hasRealtimeConfig();
+
+  if (realtimeEnabled) {
+    try {
+      const realtime = getRealtime();
+      initialSealedInbox = await realtime.seal({
+        query: buildInboxMessagesLiveQuery(user.id),
+      });
+
+      if (params.with) {
+        const cleanWith = (
+          params.with.startsWith("@") ? params.with.slice(1) : params.with
+        ).toLowerCase();
+        const partnerRows = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(sql`lower(${users.username}) = ${cleanWith}`)
+          .limit(1);
+
+        if (partnerRows[0]) {
+          initialPartnerId = partnerRows[0].id;
+          initialSealedThread = await realtime.seal({
+            query: buildThreadMessagesLiveQuery(user.id, partnerRows[0].id),
+          });
+        }
+      }
+    } catch {
+      // Fall back to client live query fetch via /api/messages/live
+    }
+  }
+
   return (
     <Messenger
       currentUser={user}
       initialWithUsername={params.with}
       availableTitles={titleRows}
+      realtimeEnabled={realtimeEnabled}
+      initialSealedInbox={initialSealedInbox}
+      initialSealedThread={initialSealedThread}
+      initialPartnerId={initialPartnerId}
     />
   );
 }

@@ -20,16 +20,26 @@ import {
   type SpoilerGrade,
 } from "@/db/schema";
 import {
-  createSession,
   destroySession,
   getCurrentUser,
-  hashPassword,
   verifyPassword,
 } from "@/lib/auth";
+import { auth, emailOtpApi } from "@/lib/auth/server";
 import { ensureSeeded } from "@/lib/db-init";
 import { LENS_COOKIE, defaultSpoilers, normalizeLens } from "@/lib/lens-shared";
 
-export type ActionState = { ok: boolean; error?: string; message?: string };
+export type ActionState = {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  requiresVerification?: boolean;
+  verificationEmail?: string;
+  pendingProfile?: {
+    username: string;
+    displayName: string;
+    experienceLevel: ExperienceLevel;
+  };
+};
 
 const LEVELS: ExperienceLevel[] = ["beginner", "mediocre", "elite"];
 
@@ -65,6 +75,25 @@ export async function setLensAction(level: string, spoilers: string): Promise<{ 
 
 /* ------------------------------- auth ------------------------------- */
 
+function isUnverifiedAuthError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const anyErr = error as { code?: string; status?: number; message?: string };
+  if (anyErr.code === "EMAIL_NOT_VERIFIED" || anyErr.status === 403) return true;
+  return typeof anyErr.message === "string" && /not verified/i.test(anyErr.message);
+}
+
+function isAlreadyExistsAuthError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const anyErr = error as { code?: string; status?: number; message?: string };
+  if (
+    anyErr.code === "USER_ALREADY_EXISTS" ||
+    anyErr.code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL"
+  ) {
+    return true;
+  }
+  return typeof anyErr.message === "string" && /already exists/i.test(anyErr.message);
+}
+
 export async function signupAction(_prev: ActionState, form: FormData): Promise<ActionState> {
   await ensureSeeded();
   const displayName = str(form, "displayName");
@@ -95,23 +124,204 @@ export async function signupAction(_prev: ActionState, form: FormData): Promise<
     };
   }
 
+  const pendingProfile = { username, displayName, experienceLevel };
+  const authRes = await auth.signUp.email({
+    email,
+    password,
+    name: displayName,
+  });
+
+  if (authRes.error || !authRes.data?.user?.id) {
+    if (isAlreadyExistsAuthError(authRes.error)) {
+      const existingStatus = await db.execute<{ emailVerified: boolean }>(
+        sql`SELECT u."emailVerified" AS "emailVerified" FROM neon_auth."user" u WHERE lower(u.email) = ${email} LIMIT 1`
+      );
+      if (existingStatus.rows[0]?.emailVerified) {
+        return {
+          ok: false,
+          error: "An account with that email already exists. Please log in.",
+        };
+      }
+      await emailOtpApi
+        .sendVerificationOtp({ email, type: "email-verification" })
+        .catch(() => null);
+      return {
+        ok: false,
+        requiresVerification: true,
+        verificationEmail: email,
+        pendingProfile,
+        error:
+          "This email has a pending unverified registration. Enter the 6-digit verification code sent to your inbox to claim and verify your account.",
+      };
+    }
+
+    return {
+      ok: false,
+      error:
+        authRes.error?.message ||
+        "Could not create your Neon Auth account. Please verify your details.",
+    };
+  }
+
+  // Only verified Neon Auth users may enter public.users or access /profile.
+  if (authRes.data.user.emailVerified !== true) {
+    return {
+      ok: true,
+      requiresVerification: true,
+      verificationEmail: email,
+      pendingProfile,
+      message: `Verification code sent to ${email}. Enter the 6-digit code from your inbox to complete sign up.`,
+    };
+  }
+
   const glyphs = ["零", "Z", "闇", "光", "黒", "白", "夢", "刃"];
   const spoilerMode = defaultSpoilers(experienceLevel);
-  const inserted = await db
+
+  await db
     .insert(users)
     .values({
       username,
       email,
       displayName,
-      passwordHash: hashPassword(password),
+      passwordHash: "neon-auth-managed",
       experienceLevel,
       spoilerMode,
       avatarGlyph: glyphs[Math.floor(Math.random() * glyphs.length)],
+      neonAuthId: authRes.data.user.id,
     })
-    .returning({ id: users.id });
+    .onConflictDoUpdate({
+      target: users.email,
+      set: {
+        username,
+        displayName,
+        experienceLevel,
+        spoilerMode,
+        neonAuthId: authRes.data.user.id,
+      },
+    });
 
-  await createSession(inserted[0].id);
   redirect("/profile");
+}
+
+export async function verifyEmailOtpAction(_prev: ActionState, form: FormData): Promise<ActionState> {
+  await ensureSeeded();
+  const email = str(form, "email").toLowerCase();
+  const otp = str(form, "otp").replace(/\s+/g, "");
+  const rawUsername = str(form, "username").toLowerCase();
+  const rawDisplayName = str(form, "displayName");
+  const rawLevel = str(form, "experienceLevel") as ExperienceLevel;
+  const experienceLevel = LEVELS.includes(rawLevel) ? rawLevel : "beginner";
+
+  const pendingProfile =
+    rawUsername && rawDisplayName
+      ? {
+          username: rawUsername,
+          displayName: rawDisplayName,
+          experienceLevel,
+        }
+      : undefined;
+
+  if (!/^\S+@\S+\.\S+$/.test(email)) {
+    return { ok: false, error: "Invalid email address." };
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    return {
+      ok: false,
+      requiresVerification: true,
+      verificationEmail: email,
+      pendingProfile,
+      error: "Enter the 6-digit verification code from your email.",
+    };
+  }
+
+  const verifyRes = await emailOtpApi.verifyEmail({ email, otp });
+  if (verifyRes.error || !verifyRes.data?.status || verifyRes.data.user?.emailVerified !== true) {
+    return {
+      ok: false,
+      requiresVerification: true,
+      verificationEmail: email,
+      pendingProfile,
+      error:
+        verifyRes.error?.message ||
+        "Invalid or expired verification code. Request a new code and try again.",
+    };
+  }
+
+  const verifiedUser = verifyRes.data.user;
+  const glyphs = ["零", "Z", "闇", "光", "黒", "白", "夢", "刃"];
+
+  if (pendingProfile && /^[a-z0-9_]{3,24}$/.test(pendingProfile.username)) {
+    const takenByOther = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        sql`lower(${users.username}) = ${pendingProfile.username} and lower(${users.email}) != ${email}`
+      )
+      .limit(1);
+
+    const safeUsername =
+      takenByOther.length === 0
+        ? pendingProfile.username
+        : `${pendingProfile.username.slice(0, 18)}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const spoilerMode = defaultSpoilers(pendingProfile.experienceLevel);
+
+    await db
+      .insert(users)
+      .values({
+        username: safeUsername,
+        email,
+        displayName: pendingProfile.displayName.slice(0, 64),
+        passwordHash: "neon-auth-managed",
+        experienceLevel: pendingProfile.experienceLevel,
+        spoilerMode,
+        avatarGlyph: glyphs[Math.floor(Math.random() * glyphs.length)],
+        neonAuthId: verifiedUser.id,
+      })
+      .onConflictDoUpdate({
+        target: users.email,
+        set: {
+          username: safeUsername,
+          displayName: pendingProfile.displayName.slice(0, 64),
+          experienceLevel: pendingProfile.experienceLevel,
+          spoilerMode,
+          neonAuthId: verifiedUser.id,
+        },
+      });
+  } else {
+    await db
+      .update(users)
+      .set({ neonAuthId: verifiedUser.id })
+      .where(sql`lower(${users.email}) = ${email}`);
+  }
+
+  redirect("/profile");
+}
+
+export async function resendVerificationOtpAction(
+  email: string
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(cleanEmail)) {
+    return { ok: false, error: "Enter a valid email address." };
+  }
+
+  const res = await emailOtpApi.sendVerificationOtp({
+    email: cleanEmail,
+    type: "email-verification",
+  });
+
+  if (res.error) {
+    return {
+      ok: false,
+      error: res.error.message || "Could not send verification email.",
+    };
+  }
+
+  return {
+    ok: true,
+    message: `A fresh 6-digit verification code was sent to ${cleanEmail}.`,
+  };
 }
 
 export async function loginAction(_prev: ActionState, form: FormData): Promise<ActionState> {
@@ -121,17 +331,86 @@ export async function loginAction(_prev: ActionState, form: FormData): Promise<A
   if (!identifier || !password) return { ok: false, error: "Enter your username/email and password." };
 
   const rows = await db
-    .select({ id: users.id, passwordHash: users.passwordHash })
+    .select({
+      id: users.id,
+      email: users.email,
+      displayName: users.displayName,
+      passwordHash: users.passwordHash,
+      neonAuthId: users.neonAuthId,
+    })
     .from(users)
     .where(sql`lower(${users.username}) = ${identifier} or lower(${users.email}) = ${identifier}`)
     .limit(1);
 
   const account = rows[0];
-  if (!account || !verifyPassword(password, account.passwordHash)) {
+  const loginEmail = account ? account.email.toLowerCase() : identifier.includes("@") ? identifier : null;
+
+  if (!loginEmail) {
     return { ok: false, error: "Invalid credentials. Check your username and password." };
   }
 
-  await createSession(account.id);
+  const authRes = await auth.signIn.email({ email: loginEmail, password });
+
+  if (isUnverifiedAuthError(authRes.error)) {
+    return {
+      ok: false,
+      requiresVerification: true,
+      verificationEmail: loginEmail,
+      error:
+        "Your email address is not verified yet. Enter the 6-digit verification code sent to your inbox.",
+    };
+  }
+
+  // Migrate/provision existing pre-Neon scrypt user transparently if missing in Neon Auth
+  if (
+    (authRes.error || !authRes.data?.user) &&
+    account &&
+    !account.neonAuthId &&
+    verifyPassword(password, account.passwordHash)
+  ) {
+    const signUpRes = await auth.signUp.email({
+      email: account.email.toLowerCase(),
+      password,
+      name: account.displayName,
+    });
+    if (!signUpRes.error && signUpRes.data?.user?.id) {
+      await db
+        .update(users)
+        .set({ neonAuthId: signUpRes.data.user.id })
+        .where(eq(users.id, account.id));
+      if (signUpRes.data.user.emailVerified !== true) {
+        return {
+          ok: false,
+          requiresVerification: true,
+          verificationEmail: account.email.toLowerCase(),
+          message:
+            "Verification code sent to your email. Enter the 6-digit code to finish signing in.",
+        };
+      }
+      redirect("/profile");
+    }
+  }
+
+  if (authRes.error || !authRes.data?.user?.id) {
+    return { ok: false, error: "Invalid credentials. Check your username and password." };
+  }
+
+  if (authRes.data.user.emailVerified !== true) {
+    return {
+      ok: false,
+      requiresVerification: true,
+      verificationEmail: loginEmail,
+      error: "Please verify your email address with the 6-digit code sent to your inbox.",
+    };
+  }
+
+  if (account && !account.neonAuthId) {
+    await db
+      .update(users)
+      .set({ neonAuthId: authRes.data.user.id })
+      .where(eq(users.id, account.id));
+  }
+
   redirect("/profile");
 }
 

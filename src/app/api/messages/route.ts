@@ -44,39 +44,10 @@ export async function GET(req: NextRequest) {
           .limit(1);
 
         if (!found[0]) {
-          // Check static demo users fallback if not yet in DB
-          const demoMap: Record<string, any> = {
-            panelnewbie: {
-              id: 1,
-              username: "panelnewbie",
-              displayName: "Rin (Newbie)",
-              experienceLevel: "beginner",
-              avatarGlyph: "新",
-            },
-            midwatch_mira: {
-              id: 2,
-              username: "midwatch_mira",
-              displayName: "Mira",
-              experienceLevel: "mediocre",
-              avatarGlyph: "M",
-            },
-            archivist_k: {
-              id: 3,
-              username: "archivist_k",
-              displayName: "Archivist K",
-              experienceLevel: "elite",
-              avatarGlyph: "K",
-            },
-          };
-          partnerRow = demoMap[cleanUsername] ?? null;
-          if (!partnerRow) {
-            return NextResponse.json({ ok: false, error: "User not found" }, { status: 404 });
-          }
-          partnerId = partnerRow.id;
-        } else {
-          partnerRow = found[0];
-          partnerId = partnerRow.id;
+          return NextResponse.json({ ok: false, error: "User not found" }, { status: 404 });
         }
+        partnerRow = found[0];
+        partnerId = partnerRow.id;
       } else {
         const found = await db
           .select({
@@ -359,9 +330,19 @@ export async function POST(req: NextRequest) {
         titleSlug: titleSlug || null,
         read: false,
       })
-      .returning();
+      .returning({
+        id: directMessages.id,
+        senderId: directMessages.senderId,
+        receiverId: directMessages.receiverId,
+        content: directMessages.content,
+        titleSlug: directMessages.titleSlug,
+        read: directMessages.read,
+        createdAt: directMessages.createdAt,
+        txid: sql<string>`pg_current_xact_id()::text`,
+      });
 
-    const createdMsg = inserted[0];
+    const createdWithTx = inserted[0];
+    const { txid, ...createdMsg } = createdWithTx;
 
     // Look up titleCard if titleSlug exists
     let titleCard = null;
@@ -408,7 +389,7 @@ export async function POST(req: NextRequest) {
       console.warn("Live broadcast error:", e);
     }
 
-    return NextResponse.json({ ok: true, message: { ...createdMsg, titleCard } });
+    return NextResponse.json({ ok: true, txid, message: { ...createdMsg, titleCard } });
   } catch (err) {
     console.error("POST /api/messages error:", err);
     return NextResponse.json({ ok: false, error: "Failed to send message" }, { status: 500 });

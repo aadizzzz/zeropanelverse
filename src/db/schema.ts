@@ -63,6 +63,7 @@ export type TitleTiers = {
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
+  neonAuthId: text("neon_auth_id").unique(),
   username: varchar("username", { length: 32 }).notNull().unique(),
   email: varchar("email", { length: 180 }).notNull().unique(),
   passwordHash: text("password_hash").notNull(),
@@ -77,6 +78,7 @@ export const users = pgTable("users", {
     .default("safe")
     .notNull(),
   avatarGlyph: varchar("avatar_glyph", { length: 4 }).default("Z").notNull(),
+  avatarKey: text("avatar_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

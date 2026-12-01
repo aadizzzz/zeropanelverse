@@ -40,8 +40,17 @@ export function Nav({ user }: { user: SessionUser | null }) {
                 href="/profile"
                 className="flex items-center gap-2 border border-line px-2.5 py-1.5 transition-colors hover:border-paper"
               >
-                <span className="grid h-6 w-6 place-items-center bg-paper text-[11px] font-bold text-ink">
-                  {user.avatarGlyph}
+                <span className="grid h-6 w-6 place-items-center overflow-hidden bg-paper text-[11px] font-bold text-ink">
+                  {user.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.displayName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    user.avatarGlyph
+                  )}
                 </span>
                 <span className="hidden text-left leading-tight sm:block">
                   <span className="block text-[11px] text-paper">{user.displayName}</span>

@@ -3,8 +3,10 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { Nav } from "@/components/Nav";
 import { LensBar } from "@/components/LensBar";
+import { RealtimeRoot } from "@/components/RealtimeRoot";
 import { getCurrentUser } from "@/lib/auth";
 import { getLens } from "@/lib/lens";
+import { getRealtimeUrl } from "@/lib/realtime";
 import {
   SITE_URL,
   SITE_NAME,
@@ -81,6 +83,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const user = await getCurrentUser();
   const lens = await getLens(user);
   const siteSchema = generateSiteSchema();
+  const realtimeUrl = getRealtimeUrl();
 
   return (
     <html lang="en">
@@ -91,9 +94,10 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         />
       </head>
       <body className="min-h-screen bg-ink text-paper antialiased">
-        <Nav user={user} />
-        <LensBar lens={lens} signedIn={Boolean(user)} />
-        <main className="min-h-[70vh]">{children}</main>
+        <RealtimeRoot realtimeUrl={realtimeUrl}>
+          <Nav user={user} />
+          <LensBar lens={lens} signedIn={Boolean(user)} />
+          <main className="min-h-[70vh]">{children}</main>
         <footer className="mt-20 border-t border-line">
           <div className="mx-auto grid max-w-7xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-4">
             <div>
@@ -183,6 +187,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             </div>
           </div>
         </footer>
+        </RealtimeRoot>
       </body>
     </html>
   );

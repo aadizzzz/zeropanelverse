@@ -5,8 +5,10 @@ import { db } from "@/db";
 import { panels, titles, watchlist } from "@/db/schema";
 import { getCurrentUser, LEVEL_LABELS } from "@/lib/auth";
 import { ProfileEditor } from "@/components/ProfileEditor";
+import { NeonActivityCard } from "@/components/NeonActivityCard";
 import { PosterArt } from "@/components/PosterArt";
 import { logoutAction } from "@/lib/actions";
+import { getArchiveFunctionUrl, hasNeonFunctionsConfig } from "@/lib/neon-functions";
 
 export const dynamic = "force-dynamic";
 
@@ -85,8 +87,17 @@ export default async function ProfilePage() {
         <div className="tex-halftone absolute inset-0 opacity-25" />
         <div className="relative flex flex-col gap-8 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-            <span className="display grid h-24 w-24 place-items-center border border-paper/40 bg-ink text-4xl text-paper">
-              {user.avatarGlyph}
+            <span className="display grid h-24 w-24 shrink-0 place-items-center overflow-hidden border border-paper/40 bg-ink text-4xl text-paper">
+              {user.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={user.avatarUrl}
+                  alt={user.displayName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                user.avatarGlyph
+              )}
             </span>
             <div>
               <div className="mono flex flex-wrap items-center gap-2 text-[9px] text-mute">
@@ -246,6 +257,10 @@ export default async function ProfilePage() {
             <h3 className="mono mb-4 text-[9px] text-mute">Edit your panel</h3>
             <ProfileEditor user={user} />
           </div>
+
+          <NeonActivityCard
+            archiveFunctionUrl={hasNeonFunctionsConfig() ? getArchiveFunctionUrl() : null}
+          />
 
           <div className="panel grain p-5">
             <h3 className="mono mb-4 text-[9px] text-mute">Account</h3>
