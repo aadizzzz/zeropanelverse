@@ -1,10 +1,10 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, ilike, or, asc } from "drizzle-orm";
 import { db } from "@/db";
 import { panels, titles, titleNodes, users, watchlist } from "@/db/schema";
 import { getCurrentUser, toPublicSelfUser } from "@/lib/auth";
 import { getLens } from "@/lib/lens";
 import { canSee, hasOpenAccess } from "@/lib/lens-shared";
-import { isSameOriginRequest } from "@/lib/security";
+import { escapeLikePattern, isSameOriginRequest } from "@/lib/security";
 import * as actions from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +16,19 @@ export async function GET(request: Request) {
   const view = params.get("view");
   const user = await getCurrentUser();
   const lens = await getLens(user);
+  if (view === "catalog" || view === "timeline") {
+    const pageSize = 36;
+    const offset = Math.max(0, Math.min(100000, Number.parseInt(params.get("offset") || "0", 10) || 0));
+    const format = params.get("format");
+    const q = params.get("q")?.trim().slice(0, 64);
+    const like = "%" + escapeLikePattern(q || "") + "%";
+    const rows = await db.select({slug:titles.slug,name:titles.name,format:titles.format,year:titles.year,
+      rating:titles.rating,accent:titles.accent,glyph:titles.glyph,posterUrl:titles.posterUrl}).from(titles)
+      .where(and(format==="anime" || format==="manga" || format==="manhwa" ? eq(titles.format,format) : undefined,
+        q ? or(ilike(titles.name,like),ilike(titles.altName,like),ilike(titles.studio,like)) : undefined))
+      .orderBy(view==="timeline"?asc(titles.year):desc(titles.popularity),asc(titles.id)).limit(pageSize+1).offset(offset);
+    return json({titles:rows.slice(0,pageSize),hasMore:rows.length>pageSize});
+  }
   if (view === "session") {
     const saved = user ? await db.select({ slug:titles.slug, name:titles.name, status:watchlist.status })
       .from(watchlist).innerJoin(titles,eq(titles.id,watchlist.titleId)).where(eq(watchlist.userId,user.id)).orderBy(desc(watchlist.createdAt)) : [];
