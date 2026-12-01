@@ -1,22 +1,5 @@
 import { createNeonAuth } from "@neon/auth/next/server";
 
-const baseUrl = process.env.NEON_AUTH_BASE_URL;
-const cookieSecret = process.env.NEON_AUTH_COOKIE_SECRET;
-
-if (!baseUrl) {
-  throw new Error("NEON_AUTH_BASE_URL is not configured.");
-}
-if (!cookieSecret) {
-  throw new Error("NEON_AUTH_COOKIE_SECRET is not configured.");
-}
-
-export const auth = createNeonAuth({
-  baseUrl,
-  cookies: {
-    secret: cookieSecret,
-  },
-});
-
 export interface NeonEmailOtpApi {
   sendVerificationOtp(args: {
     email: string;
@@ -43,4 +26,40 @@ export interface NeonEmailOtpApi {
   }>;
 }
 
-export const emailOtpApi = auth.emailOtp as unknown as NeonEmailOtpApi;
+type NeonAuthInstance = ReturnType<typeof createNeonAuth>;
+
+let cachedAuth: NeonAuthInstance | null = null;
+
+export function hasNeonAuthConfig(): boolean {
+  const baseUrl = process.env.NEON_AUTH_BASE_URL;
+  const cookieSecret = process.env.NEON_AUTH_COOKIE_SECRET;
+  return Boolean(baseUrl && cookieSecret && cookieSecret.length >= 32);
+}
+
+export function getAuth(): NeonAuthInstance {
+  const baseUrl = process.env.NEON_AUTH_BASE_URL;
+  const cookieSecret = process.env.NEON_AUTH_COOKIE_SECRET;
+
+  if (!baseUrl) {
+    throw new Error("NEON_AUTH_BASE_URL is not configured.");
+  }
+  if (!cookieSecret || cookieSecret.length < 32) {
+    throw new Error(
+      "NEON_AUTH_COOKIE_SECRET is missing or shorter than 32 characters."
+    );
+  }
+
+  if (!cachedAuth) {
+    cachedAuth = createNeonAuth({
+      baseUrl,
+      cookies: {
+        secret: cookieSecret,
+      },
+    });
+  }
+  return cachedAuth;
+}
+
+export function getEmailOtpApi(): NeonEmailOtpApi {
+  return getAuth().emailOtp as unknown as NeonEmailOtpApi;
+}

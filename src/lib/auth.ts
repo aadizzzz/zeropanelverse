@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { sessions, users, type ExperienceLevel, type User } from "@/db/schema";
-import { auth } from "@/lib/auth/server";
+import { getAuth, hasNeonAuthConfig } from "@/lib/auth/server";
 import { getSignedStorageUrl } from "@/lib/storage";
 
 export const SESSION_COOKIE = "zpv_session";
@@ -40,10 +40,12 @@ export async function createSession(userId: number): Promise<void> {
 }
 
 export async function destroySession(): Promise<void> {
-  try {
-    await auth.signOut();
-  } catch {
-    // Ignore upstream sign-out failure when clearing local cookies
+  if (hasNeonAuthConfig()) {
+    try {
+      await getAuth().signOut();
+    } catch {
+      // Ignore upstream sign-out failure when clearing local cookies
+    }
   }
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
@@ -164,9 +166,9 @@ async function resolveOrProvisionSessionUser(neonUser: {
 }
 
 export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
-  if (!process.env.DATABASE_URL) return null;
+  if (!process.env.DATABASE_URL || !hasNeonAuthConfig()) return null;
   try {
-    const { data } = await auth.getSession();
+    const { data } = await getAuth().getSession();
     const neonUser = data?.user;
     if (neonUser?.id && neonUser.email && neonUser.emailVerified === true) {
       return await resolveOrProvisionSessionUser({

@@ -6,9 +6,16 @@ import { fetchWithRetry } from "@/lib/net";
 
 setDefaultResultOrder("ipv4first");
 
-const neonGateway = createNeon({
-  fetch: fetchWithRetry,
-});
+let cachedGateway: ReturnType<typeof createNeon> | null = null;
+
+function getNeonGateway() {
+  if (!cachedGateway) {
+    cachedGateway = createNeon({
+      fetch: fetchWithRetry,
+    });
+  }
+  return cachedGateway;
+}
 
 export const DEFAULT_AI_MODEL = "openai/gpt-4o-mini";
 
@@ -172,7 +179,7 @@ export async function askTitleAI(input: AskTitleAIInput): Promise<AskTitleAIResu
 
   try {
     const result = await generateText({
-      model: neonGateway(model as NeonChatModelId),
+      model: getNeonGateway()(model as NeonChatModelId),
       system: [
         "You are the ZeroPanelVerse Archive Guide, a concise and rigorous anime & manga reference assistant.",
         lensInstruction(input.level),

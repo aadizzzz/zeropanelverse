@@ -24,7 +24,7 @@ import {
   getCurrentUser,
   verifyPassword,
 } from "@/lib/auth";
-import { auth, emailOtpApi } from "@/lib/auth/server";
+import { getAuth, getEmailOtpApi, hasNeonAuthConfig } from "@/lib/auth/server";
 import { ensureSeeded } from "@/lib/db-init";
 import { LENS_COOKIE, defaultSpoilers, normalizeLens } from "@/lib/lens-shared";
 
@@ -124,8 +124,15 @@ export async function signupAction(_prev: ActionState, form: FormData): Promise<
     };
   }
 
+  if (!hasNeonAuthConfig()) {
+    return {
+      ok: false,
+      error: "Neon Auth is not configured on this deployment.",
+    };
+  }
+
   const pendingProfile = { username, displayName, experienceLevel };
-  const authRes = await auth.signUp.email({
+  const authRes = await getAuth().signUp.email({
     email,
     password,
     name: displayName,
@@ -142,7 +149,7 @@ export async function signupAction(_prev: ActionState, form: FormData): Promise<
           error: "An account with that email already exists. Please log in.",
         };
       }
-      await emailOtpApi
+      await getEmailOtpApi()
         .sendVerificationOtp({ email, type: "email-verification" })
         .catch(() => null);
       return {
@@ -234,7 +241,14 @@ export async function verifyEmailOtpAction(_prev: ActionState, form: FormData): 
     };
   }
 
-  const verifyRes = await emailOtpApi.verifyEmail({ email, otp });
+  if (!hasNeonAuthConfig()) {
+    return {
+      ok: false,
+      error: "Neon Auth is not configured on this deployment.",
+    };
+  }
+
+  const verifyRes = await getEmailOtpApi().verifyEmail({ email, otp });
   if (verifyRes.error || !verifyRes.data?.status || verifyRes.data.user?.emailVerified !== true) {
     return {
       ok: false,
@@ -306,7 +320,11 @@ export async function resendVerificationOtpAction(
     return { ok: false, error: "Enter a valid email address." };
   }
 
-  const res = await emailOtpApi.sendVerificationOtp({
+  if (!hasNeonAuthConfig()) {
+    return { ok: false, error: "Neon Auth is not configured on this deployment." };
+  }
+
+  const res = await getEmailOtpApi().sendVerificationOtp({
     email: cleanEmail,
     type: "email-verification",
   });
@@ -349,7 +367,14 @@ export async function loginAction(_prev: ActionState, form: FormData): Promise<A
     return { ok: false, error: "Invalid credentials. Check your username and password." };
   }
 
-  const authRes = await auth.signIn.email({ email: loginEmail, password });
+  if (!hasNeonAuthConfig()) {
+    return {
+      ok: false,
+      error: "Neon Auth is not configured on this deployment.",
+    };
+  }
+
+  const authRes = await getAuth().signIn.email({ email: loginEmail, password });
 
   if (isUnverifiedAuthError(authRes.error)) {
     return {
@@ -368,7 +393,7 @@ export async function loginAction(_prev: ActionState, form: FormData): Promise<A
     !account.neonAuthId &&
     verifyPassword(password, account.passwordHash)
   ) {
-    const signUpRes = await auth.signUp.email({
+    const signUpRes = await getAuth().signUp.email({
       email: account.email.toLowerCase(),
       password,
       name: account.displayName,
