@@ -3,114 +3,91 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useLiveQuery } from "@neon/realtime-react";
 import type { SessionUser } from "@/lib/auth";
 import type { LiveDirectMessageRow } from "@/lib/realtime-queries";
+import {
+  formatDateDivider,
+  formatTimeAgo,
+  LEVEL_COLORS,
+  LiveInboxSubscriber,
+  LiveThreadSubscriber,
+  MessageBubble,
+  PartnerAvatar,
+  type ConversationSummary,
+  type MessageItem,
+  type OptimisticMessageItem,
+  type PartnerInfo,
+  type QuickTitle,
+  type SealedDirectMessageQuery,
+} from "@/components/MessengerParts";
 
-export type PartnerInfo = {
-  id: number;
-  username: string;
-  displayName: string;
-  experienceLevel: "beginner" | "mediocre" | "elite";
-  avatarGlyph: string;
+type ThreadSealCacheEntry = {
+  partnerId: number;
+  query: SealedDirectMessageQuery;
 };
 
-export type QuickTitle = {
-  slug: string;
-  name: string;
-  format: string;
-  accent: string;
-  accentSoft?: string;
-  glyph?: string;
-  texture?: string;
-  year?: number;
-  rating?: number;
-};
-
-export type MessageItem = {
-  id: number;
-  senderId: number;
-  receiverId: number;
-  content: string;
-  titleSlug: string | null;
-  read: boolean;
-  createdAt: string;
-  titleCard?: QuickTitle | null;
-};
-
-export type ConversationSummary = {
-  partner: PartnerInfo;
-  lastMessage: string;
-  lastMessageAt: string;
-  isOutgoing: boolean;
-  unreadCount: number;
-};
-
-const LEVEL_COLORS: Record<string, string> = {
-  beginner: "border-emerald-500/40 text-emerald-400 bg-emerald-500/10",
-  mediocre: "border-sky-500/40 text-sky-400 bg-sky-500/10",
-  elite: "border-amber-500/40 text-amber-400 bg-amber-500/10",
-};
-
-type SealedDirectMessageQuery = NonNullable<
-  Parameters<typeof useLiveQuery<LiveDirectMessageRow>>[0]
->;
-
-function LiveInboxSubscriber({
-  sealedQuery,
-  refreshQuery,
-  onUpdate,
-  onStatusChange,
-}: {
-  sealedQuery: SealedDirectMessageQuery;
-  refreshQuery: () => Promise<SealedDirectMessageQuery>;
-  onUpdate: (rows: LiveDirectMessageRow[]) => void;
-  onStatusChange: (status: string) => void;
-}) {
-  const { data, status } = useLiveQuery(sealedQuery, { refreshQuery });
-
-  useEffect(() => {
-    onStatusChange(status);
-  }, [status, onStatusChange]);
-
-  useEffect(() => {
-    if (Array.isArray(data)) {
-      onUpdate(data);
-    }
-  }, [data, onUpdate]);
-
-  return null;
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : String(value);
 }
 
-function LiveThreadSubscriber({
-  sealedQuery,
-  refreshQuery,
-  onRows,
-  onBindAwaitTxId,
-}: {
-  sealedQuery: SealedDirectMessageQuery;
-  refreshQuery: () => Promise<SealedDirectMessageQuery>;
-  onRows: (rows: LiveDirectMessageRow[]) => void;
-  onBindAwaitTxId: (
-    fn: ((txid: string, timeoutMs?: number) => Promise<void>) | null
-  ) => void;
-}) {
-  const { data, utils } = useLiveQuery(sealedQuery, { refreshQuery });
+function sortMessagesChronological<T extends { createdAt: string; id: number }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const tDiff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    return tDiff !== 0 ? tDiff : a.id - b.id;
+  });
+}
 
-  useEffect(() => {
-    onBindAwaitTxId(utils?.awaitTxId ?? null);
-    return () => {
-      onBindAwaitTxId(null);
-    };
-  }, [utils, onBindAwaitTxId]);
+function deriveInboxConversations(
+  rows: LiveDirectMessageRow[],
+  currentUserId: number,
+  partnerMap: Map<number, PartnerInfo>,
+  activePartnerId: number | null
+): { conversations: ConversationSummary[]; missingIds: number[] } {
+  const lastMsgByPartner = new Map<number, LiveDirectMessageRow>();
+  const unreadByPartner = new Map<number, number>();
+  const missingIds: number[] = [];
 
-  useEffect(() => {
-    if (Array.isArray(data)) {
-      onRows(data);
+  for (const row of rows) {
+    const partnerId = row.sender_id === currentUserId ? row.receiver_id : row.sender_id;
+    if (partnerId === currentUserId) continue;
+
+    const existing = lastMsgByPartner.get(partnerId);
+    if (!existing) {
+      lastMsgByPartner.set(partnerId, row);
+    } else {
+      const rowTime = new Date(toIsoString(row.created_at)).getTime();
+      const existingTime = new Date(toIsoString(existing.created_at)).getTime();
+      if (rowTime > existingTime || (rowTime === existingTime && row.id > existing.id)) {
+        lastMsgByPartner.set(partnerId, row);
+      }
     }
-  }, [data, onRows]);
+    if (row.receiver_id === currentUserId && !row.read && activePartnerId !== partnerId) {
+      unreadByPartner.set(partnerId, (unreadByPartner.get(partnerId) ?? 0) + 1);
+    }
+  }
 
-  return null;
+  const conversations: ConversationSummary[] = [];
+  for (const [partnerId, lastMsg] of lastMsgByPartner.entries()) {
+    const partner = partnerMap.get(partnerId);
+    if (!partner) {
+      missingIds.push(partnerId);
+      continue;
+    }
+    conversations.push({
+      partner,
+      lastMessage:
+        lastMsg.content || (lastMsg.title_slug ? `Recommended: ${lastMsg.title_slug}` : ""),
+      lastMessageAt: toIsoString(lastMsg.created_at),
+      isOutgoing: lastMsg.sender_id === currentUserId,
+      unreadCount: unreadByPartner.get(partnerId) ?? 0,
+    });
+  }
+
+  conversations.sort(
+    (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
+  );
+
+  return { conversations, missingIds };
 }
 
 export function Messenger({
@@ -120,7 +97,12 @@ export function Messenger({
   realtimeEnabled = false,
   initialSealedInbox = null,
   initialSealedThread = null,
-  initialPartnerId = null,
+  initialPartner = null,
+  initialConversations = [],
+  initialUsers = [],
+  initialMessages = [],
+  initialInboxLiveRows = null,
+  initialThreadLiveRows = null,
 }: {
   currentUser: SessionUser;
   initialWithUsername?: string;
@@ -128,49 +110,86 @@ export function Messenger({
   realtimeEnabled?: boolean;
   initialSealedInbox?: unknown;
   initialSealedThread?: unknown;
-  initialPartnerId?: number | null;
+  initialPartner?: PartnerInfo | null;
+  initialConversations?: ConversationSummary[];
+  initialUsers?: PartnerInfo[];
+  initialMessages?: MessageItem[];
+  initialInboxLiveRows?: LiveDirectMessageRow[] | null;
+  initialThreadLiveRows?: LiveDirectMessageRow[] | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const targetUsername = searchParams.get("with") || initialWithUsername || null;
 
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [allUsers, setAllUsers] = useState<PartnerInfo[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummary[]>(initialConversations);
+  const [allUsers, setAllUsers] = useState<PartnerInfo[]>(() => {
+    const map = new Map<number, PartnerInfo>();
+    for (const u of initialUsers) map.set(u.id, u);
+    if (initialPartner) map.set(initialPartner.id, initialPartner);
+    for (const c of initialConversations) map.set(c.partner.id, c.partner);
+    return Array.from(map.values());
+  });
   const [serverSearchResults, setServerSearchResults] = useState<PartnerInfo[]>([]);
   const [isSearchingUsers, setIsSearchingUsers] = useState(false);
-  const [activePartner, setActivePartner] = useState<PartnerInfo | null>(null);
-  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [activePartner, setActivePartner] = useState<PartnerInfo | null>(initialPartner);
+  const [messages, setMessages] = useState<MessageItem[]>(initialMessages);
+  const [pendingMessages, setPendingMessages] = useState<OptimisticMessageItem[]>([]);
   const [inputText, setInputText] = useState("");
   const [selectedTitleSlug, setSelectedTitleSlug] = useState<string>("");
   const [showTitlePicker, setShowTitlePicker] = useState(false);
   const [titlePickerSearch, setTitlePickerSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingMessages, setLoadingMessages] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [unreadIncomingAlert, setUnreadIncomingAlert] = useState(false);
+
+  // Keep the first SSR sealed query stable to avoid useLiveQuery restarting on re-renders
   const [sealedInbox, setSealedInbox] = useState<SealedDirectMessageQuery | null>(
     (initialSealedInbox as SealedDirectMessageQuery | null) ?? null
   );
-  const [sealedThreadEntry, setSealedThreadEntry] = useState<{
-    partnerId: number;
-    query: SealedDirectMessageQuery;
-  } | null>(
-    initialPartnerId && initialSealedThread
+  const [sealedThreadEntry, setSealedThreadEntry] = useState<ThreadSealCacheEntry | null>(
+    initialPartner && initialSealedThread
       ? {
-          partnerId: initialPartnerId,
+          partnerId: initialPartner.id,
           query: initialSealedThread as SealedDirectMessageQuery,
         }
       : null
   );
-  const [realtimeStatus, setRealtimeStatus] = useState<string>(
+  const [inboxStatus, setInboxStatus] = useState<string>(
+    realtimeEnabled ? "connecting" : "polling"
+  );
+  const [threadStatus, setThreadStatus] = useState<string>(
     realtimeEnabled ? "connecting" : "polling"
   );
 
+  // Mobile VisualViewport box so virtual keyboard resizing never breaks or overlaps chat UI
+  const [mobileViewportBox, setMobileViewportBox] = useState<{
+    top: number;
+    height: number;
+  } | null>(null);
+
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const activePartnerRef = useRef<PartnerInfo | null>(activePartner);
+  const partnerCacheRef = useRef<Map<number, PartnerInfo>>(new Map());
+  const latestInboxRowsRef = useRef<LiveDirectMessageRow[]>(initialInboxLiveRows ?? []);
+  const pendingPartnerFetchRef = useRef<Set<number>>(new Set());
   const awaitTxIdRef = useRef<((txid: string, timeoutMs?: number) => Promise<void>) | null>(
     null
   );
+  const sealedThreadCacheRef = useRef<Map<number, SealedDirectMessageQuery>>(
+    new Map(
+      initialPartner && initialSealedThread
+        ? [[initialPartner.id, initialSealedThread as SealedDirectMessageQuery]]
+        : []
+    )
+  );
+  const threadMessagesCacheRef = useRef<Map<number, MessageItem[]>>(
+    new Map(initialPartner ? [[initialPartner.id, initialMessages]] : [])
+  );
+  const [hasSwitchedPartner, setHasSwitchedPartner] = useState(false);
+  const nextTempIdRef = useRef(-1);
+  const lastMarkedReadIdRef = useRef<Map<number, number>>(new Map());
+
   const titleMap = useMemo(
     () => new Map(availableTitles.map((t) => [t.slug, t])),
     [availableTitles]
@@ -180,183 +199,332 @@ export function Messenger({
     activePartnerRef.current = activePartner;
   }, [activePartner]);
 
-  // Robust container-only scroll to bottom (NEVER scrolls the window/page)
+  useEffect(() => {
+    for (const u of allUsers) {
+      partnerCacheRef.current.set(u.id, u);
+    }
+    if (activePartner) {
+      partnerCacheRef.current.set(activePartner.id, activePartner);
+    }
+  }, [allUsers, activePartner]);
+
   const scrollToBottom = useCallback((smooth = true, force = false) => {
     const el = messagesContainerRef.current;
     if (!el) return;
 
-    // Check if user is scrolled near bottom (within 140px threshold)
-    const isNearBottom =
-      el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-
+    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
     if (force || isNearBottom) {
+      if (force || isNearBottom) {
+        setUnreadIncomingAlert(false);
+      }
       if (smooth) {
         el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
       } else {
         el.scrollTop = el.scrollHeight;
       }
+      return true;
     }
+    return false;
   }, []);
 
-  // Fetch messages with active partner (silent polling vs manual load)
+  const mergeConfirmedMessage = useCallback((incoming: MessageItem) => {
+    const partnerId =
+      incoming.senderId === currentUser.id ? incoming.receiverId : incoming.senderId;
+    const cached = threadMessagesCacheRef.current.get(partnerId) ?? [];
+    const existingIdx = cached.findIndex((m) => m.id === incoming.id);
+    const updatedCache =
+      existingIdx !== -1
+        ? cached.map((m, idx) => (idx === existingIdx ? { ...m, ...incoming } : m))
+        : sortMessagesChronological([...cached, incoming]);
+    threadMessagesCacheRef.current.set(partnerId, updatedCache);
+
+    if (activePartnerRef.current?.id !== partnerId) {
+      return;
+    }
+
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === incoming.id);
+      if (idx !== -1) {
+        const current = prev[idx];
+        if (current.read === incoming.read && current.content === incoming.content) {
+          return prev;
+        }
+        const copy = [...prev];
+        copy[idx] = { ...current, ...incoming };
+        return copy;
+      }
+      return sortMessagesChronological([...prev, incoming]);
+    });
+  }, [currentUser.id]);
+
+  // Derives sidebar conversation list in memory directly from Neon Realtime rows (zero HTTP round trip)
+  const rebuildConversationsFromRows = useCallback(
+    (rows: LiveDirectMessageRow[]) => {
+      const { conversations: nextConversations, missingIds } = deriveInboxConversations(
+        rows,
+        currentUser.id,
+        partnerCacheRef.current,
+        activePartnerRef.current?.id ?? null
+      );
+      setConversations(nextConversations);
+
+      const toFetch = missingIds.filter((id) => !pendingPartnerFetchRef.current.has(id));
+      if (toFetch.length > 0) {
+        for (const id of toFetch) pendingPartnerFetchRef.current.add(id);
+        void fetch(`/api/messages?partners=${toFetch.join(",")}`)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: { ok?: boolean; partners?: PartnerInfo[] } | null) => {
+            if (!data?.ok || !Array.isArray(data.partners)) return;
+            for (const p of data.partners) {
+              partnerCacheRef.current.set(p.id, p);
+            }
+            setAllUsers((prev) => {
+              const map = new Map(prev.map((u) => [u.id, u]));
+              for (const p of data.partners!) map.set(p.id, p);
+              return Array.from(map.values());
+            });
+            const refreshed = deriveInboxConversations(
+              latestInboxRowsRef.current,
+              currentUser.id,
+              partnerCacheRef.current,
+              activePartnerRef.current?.id ?? null
+            );
+            setConversations(refreshed.conversations);
+          })
+          .catch(() => null)
+          .finally(() => {
+            for (const id of toFetch) pendingPartnerFetchRef.current.delete(id);
+          });
+      }
+    },
+    [currentUser.id]
+  );
+
+  // Marks incoming messages as read over REST so Postgres + Neon Realtime propagate Seen live
+  const markPartnerReadLive = useCallback(
+    (partnerId: number, maxIncomingId: number) => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      const alreadyMarked = lastMarkedReadIdRef.current.get(partnerId) ?? 0;
+      if (maxIncomingId <= alreadyMarked) return;
+      lastMarkedReadIdRef.current.set(partnerId, maxIncomingId);
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.partner.id === partnerId && c.unreadCount > 0
+            ? { ...c, unreadCount: 0 }
+            : c
+        )
+      );
+
+      void fetch("/api/messages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ partnerId }),
+      }).catch(() => null);
+    },
+    []
+  );
+
+  // Fetch messages with active partner (used on partner switch or fallback sync)
   const fetchMessages = useCallback(
     async (partnerIdOrUsername: number | string, isSilent = false) => {
       if (!isSilent) setLoadingMessages(true);
       try {
-        const res = await fetch(`/api/messages?with=${encodeURIComponent(String(partnerIdOrUsername))}`);
+        const res = await fetch(
+          `/api/messages?with=${encodeURIComponent(String(partnerIdOrUsername))}`
+        );
         if (!res.ok) return;
-        const data = await res.json();
-        if (data.ok) {
-          const newMsgs: MessageItem[] = data.messages || [];
+        const data = (await res.json()) as {
+          ok?: boolean;
+          partner?: PartnerInfo;
+          messages?: MessageItem[];
+        };
+        if (!data.ok || !data.partner) return;
 
-          setMessages((prev) => {
-            if (
-              prev.length === newMsgs.length &&
-              prev.every((m, idx) => m.id === newMsgs[idx]?.id)
-            ) {
-              return prev;
-            }
+        const fetchedPartner = data.partner;
+        const newMsgs = sortMessagesChronological(data.messages || []);
+        threadMessagesCacheRef.current.set(fetchedPartner.id, newMsgs);
 
-            if (newMsgs.length > prev.length) {
-              // Only auto-scroll on new message if user was already near the bottom
-              setTimeout(() => scrollToBottom(true, false), 50);
-            }
-            return newMsgs;
-          });
+        partnerCacheRef.current.set(fetchedPartner.id, fetchedPartner);
+        setActivePartner((prev) =>
+          prev?.id === fetchedPartner.id ? prev : fetchedPartner
+        );
+        setAllUsers((prev) => {
+          const exists = prev.some((u) => u.id === fetchedPartner.id);
+          return exists ? prev : [fetchedPartner, ...prev];
+        });
 
-          if (data.partner) {
-            setActivePartner((prev) => (prev?.id === data.partner.id ? prev : data.partner));
-            setAllUsers((prev) => {
-              const exists = prev.some((u) => u.id === data.partner.id);
-              return exists ? prev : [data.partner, ...prev];
+        // Ignore out-of-order response if user already switched to another partner
+        const activeId = activePartnerRef.current?.id;
+        if (activeId && activeId !== fetchedPartner.id) {
+          return;
+        }
+
+        setMessages((prev) => {
+          const prevForPartner = prev.filter(
+            (m) =>
+              (m.senderId === currentUser.id && m.receiverId === fetchedPartner.id) ||
+              (m.senderId === fetchedPartner.id && m.receiverId === currentUser.id)
+          );
+          const same =
+            prevForPartner.length === newMsgs.length &&
+            prevForPartner.every(
+              (m, idx) =>
+                m.id === newMsgs[idx]?.id &&
+                m.read === newMsgs[idx]?.read
+            );
+          if (same && prev.length === prevForPartner.length) return prev;
+
+          if (newMsgs.length > prevForPartner.length) {
+            requestAnimationFrame(() => {
+              const scrolled = scrollToBottom(true, !isSilent);
+              if (!scrolled && isSilent) {
+                setUnreadIncomingAlert(true);
+              }
             });
           }
+          return newMsgs;
+        });
 
-          if (!isSilent) {
-            // Force instant scroll when explicitly opening conversation
-            setTimeout(() => scrollToBottom(false, true), 40);
-          }
+        if (!isSilent) {
+          requestAnimationFrame(() => scrollToBottom(false, true));
         }
       } catch {
-        // silent error suppression
+        // Silent fallback recovery
       } finally {
         if (!isSilent) setLoadingMessages(false);
       }
     },
-    [scrollToBottom],
+    [currentUser.id, scrollToBottom]
   );
 
-  // Refresh inbox summary list without touching messages feed
   const refreshInbox = useCallback(async () => {
     try {
       const res = await fetch("/api/messages");
       if (!res.ok) return;
-      const data = await res.json();
-      if (data.ok) {
-        setConversations(data.conversations || []);
-        if (Array.isArray(data.allUsers) && data.allUsers.length > 0) {
-          setAllUsers((prev) => {
-            const map = new Map<number, PartnerInfo>();
-            for (const u of data.allUsers) map.set(u.id, u);
-            for (const u of prev) map.set(u.id, u);
-            return Array.from(map.values());
-          });
-        }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        conversations?: ConversationSummary[];
+        allUsers?: PartnerInfo[];
+      };
+      if (!data.ok) return;
+      setConversations(data.conversations || []);
+      if (Array.isArray(data.allUsers) && data.allUsers.length > 0) {
+        setAllUsers((prev) => {
+          const map = new Map<number, PartnerInfo>();
+          for (const u of data.allUsers!) {
+            map.set(u.id, u);
+            partnerCacheRef.current.set(u.id, u);
+          }
+          for (const u of prev) map.set(u.id, u);
+          return Array.from(map.values());
+        });
       }
     } catch {
-      // silent
+      // Silent
     }
   }, []);
 
-  // Initial load & handle ?with= URL param
+  // Scroll to bottom immediately when SSR opened a thread
   useEffect(() => {
-    let ignore = false;
-    async function loadInitial() {
-      try {
-        const res = await fetch("/api/messages");
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!ignore && data.ok) {
-          setConversations(data.conversations || []);
-          setAllUsers(data.allUsers || []);
-
-          if (targetUsername) {
-            // First check if user is already in initial allUsers
-            const found = (data.allUsers as PartnerInfo[])?.find(
-              (u) => u.username.toLowerCase() === targetUsername.toLowerCase(),
-            );
-            if (found) {
-              setActivePartner(found);
-              void fetchMessages(found.id, false);
-            } else {
-              // Direct server lookup by username
-              void fetchMessages(targetUsername, false);
-            }
-          }
-        }
-      } catch {
-        // ignore
-      }
+    if (initialPartner && initialMessages.length > 0) {
+      requestAnimationFrame(() => scrollToBottom(false, true));
     }
-    void loadInitial();
-    return () => {
-      ignore = true;
-    };
-  }, [targetUsername, fetchMessages]);
+  }, [initialPartner, initialMessages.length, scrollToBottom]);
 
-  // Respond whenever URL ?with= changes (e.g. user selected someone from search modal or pressed back)
+  // Sync URL ?with= navigation (browser back/forward or links from other pages)
   useEffect(() => {
+    let cancelled = false;
     if (!targetUsername) {
       if (activePartnerRef.current) {
-        setActivePartner(null);
+        queueMicrotask(() => {
+          if (!cancelled) {
+            setHasSwitchedPartner(true);
+            setActivePartner(null);
+          }
+        });
       }
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
-    if (activePartnerRef.current?.username?.toLowerCase() === targetUsername.toLowerCase()) {
+    if (
+      activePartnerRef.current?.username?.toLowerCase() ===
+      targetUsername.toLowerCase()
+    ) {
       return;
     }
     const found = allUsers.find(
-      (u) => u.username.toLowerCase() === targetUsername.toLowerCase(),
+      (u) => u.username.toLowerCase() === targetUsername.toLowerCase()
     );
     if (found) {
-      setActivePartner(found);
-      void fetchMessages(found.id, false);
+      queueMicrotask(() => {
+        if (!cancelled) {
+          setActivePartner(found);
+          void fetchMessages(found.id, false);
+        }
+      });
     } else {
-      void fetchMessages(targetUsername, false);
+      queueMicrotask(() => {
+        if (!cancelled) {
+          void fetchMessages(targetUsername, false);
+        }
+      });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [targetUsername, allUsers, fetchMessages]);
 
-  // Dynamic server search when typing in Messenger search box
-  useEffect(() => {
-    const q = searchQuery.trim();
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    const q = value.trim();
     if (!q) {
       setServerSearchResults([]);
       setIsSearchingUsers(false);
-      return;
+    } else {
+      setIsSearchingUsers(true);
     }
+  };
 
-    setIsSearchingUsers(true);
+  // Dynamic server search when typing in Messenger sidebar search box
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q) return;
+
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/messages?search=${encodeURIComponent(q)}`);
-        if (res.ok) {
-          const data = await res.json();
+        if (res.ok && !cancelled) {
+          const data = (await res.json()) as { ok?: boolean; users?: PartnerInfo[] };
           if (data.ok && Array.isArray(data.users)) {
             setServerSearchResults(data.users);
+            for (const u of data.users) {
+              partnerCacheRef.current.set(u.id, u);
+            }
           }
         }
       } catch {
         // silent
       } finally {
-        setIsSearchingUsers(false);
+        if (!cancelled) setIsSearchingUsers(false);
       }
-    }, 200);
+    }, 180);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [searchQuery]);
 
   const fetchSealedLiveQuery = useCallback(
-    async (mode: "inbox" | "thread", partnerId?: number): Promise<SealedDirectMessageQuery> => {
+    async (
+      mode: "inbox" | "thread",
+      partnerId?: number
+    ): Promise<SealedDirectMessageQuery> => {
       const res = await fetch("/api/messages/live", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -374,21 +542,37 @@ export function Messenger({
     []
   );
 
+  // If client navigated here without SSR sealedInbox (e.g. transient seal failure), request one once
+  useEffect(() => {
+    if (!realtimeEnabled || sealedInbox) return;
+    let cancelled = false;
+    void fetchSealedLiveQuery("inbox")
+      .then((sealed) => {
+        if (!cancelled) setSealedInbox(sealed);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [realtimeEnabled, sealedInbox, fetchSealedLiveQuery]);
+
   const refreshInboxSeal = useCallback(async () => {
     const sealed = await fetchSealedLiveQuery("inbox");
     setSealedInbox(sealed);
     return sealed;
   }, [fetchSealedLiveQuery]);
 
+  const activePartnerId = activePartner?.id ?? null;
+
   const refreshThreadSeal = useCallback(async () => {
-    const pid = activePartnerRef.current?.id;
-    if (!pid) {
+    if (!activePartnerId) {
       throw new Error("No active partner to refresh thread query");
     }
-    const sealed = await fetchSealedLiveQuery("thread", pid);
-    setSealedThreadEntry({ partnerId: pid, query: sealed });
+    const sealed = await fetchSealedLiveQuery("thread", activePartnerId);
+    sealedThreadCacheRef.current.set(activePartnerId, sealed);
+    setSealedThreadEntry({ partnerId: activePartnerId, query: sealed });
     return sealed;
-  }, [fetchSealedLiveQuery]);
+  }, [activePartnerId, fetchSealedLiveQuery]);
 
   const bindAwaitTxId = useCallback(
     (fn: ((txid: string, timeoutMs?: number) => Promise<void>) | null) => {
@@ -397,41 +581,41 @@ export function Messenger({
     []
   );
 
-  // Seal active thread live query when partner changes (async only)
+  // Seal or reuse active thread live query whenever active partner changes
   useEffect(() => {
     if (!realtimeEnabled || !activePartner) return;
-    if (activePartner.id === initialPartnerId && initialSealedThread) return;
-    if (sealedThreadEntry?.partnerId === activePartner.id) return;
 
     const partnerId = activePartner.id;
+    const cached = sealedThreadCacheRef.current.get(partnerId);
+    const expiresAt = (cached as { expiresAt?: number } | undefined)?.expiresAt ?? 0;
+
+    if (cached && expiresAt > Date.now() + 15_000) {
+      if (sealedThreadEntry?.partnerId !== partnerId) {
+        setSealedThreadEntry({ partnerId, query: cached });
+      }
+      return;
+    }
+
     let cancelled = false;
     void fetchSealedLiveQuery("thread", partnerId)
       .then((sealed) => {
+        sealedThreadCacheRef.current.set(partnerId, sealed);
         if (!cancelled) {
           setSealedThreadEntry({ partnerId, query: sealed });
         }
       })
-      .catch(() => {
-        // Fallback polling continues smoothly if seal call fails transiently
-      });
+      .catch(() => null);
     return () => {
       cancelled = true;
     };
-  }, [
-    activePartner,
-    realtimeEnabled,
-    initialPartnerId,
-    initialSealedThread,
-    sealedThreadEntry?.partnerId,
-    fetchSealedLiveQuery,
-  ]);
+  }, [activePartner, realtimeEnabled, sealedThreadEntry?.partnerId, fetchSealedLiveQuery]);
 
   const activeSealedThread =
     activePartner && sealedThreadEntry?.partnerId === activePartner.id
       ? sealedThreadEntry.query
       : null;
 
-  // Handle Neon Realtime live thread rows
+  // Handle Neon Realtime live thread rows without ever clobbering optimistic pending items
   const handleLiveThreadRows = useCallback(
     (rows: LiveDirectMessageRow[]) => {
       const currentPartner = activePartnerRef.current;
@@ -443,87 +627,270 @@ export function Messenger({
           (r.sender_id === currentPartner.id && r.receiver_id === currentUser.id)
       );
 
-      const mapped: MessageItem[] = filtered.map((r) => ({
-        id: r.id,
-        senderId: r.sender_id,
-        receiverId: r.receiver_id,
-        content: r.content,
-        titleSlug: r.title_slug,
-        read: r.read,
-        createdAt:
-          r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        titleCard: r.title_slug ? titleMap.get(r.title_slug) ?? null : null,
-      }));
+      const mapped = sortMessagesChronological<MessageItem>(
+        filtered.map((r) => ({
+          id: r.id,
+          senderId: r.sender_id,
+          receiverId: r.receiver_id,
+          content: r.content,
+          titleSlug: r.title_slug,
+          read: r.read,
+          createdAt: toIsoString(r.created_at),
+          titleCard: r.title_slug ? titleMap.get(r.title_slug) ?? null : null,
+        }))
+      );
+
+      const confirmedIds = new Set(mapped.map((m) => m.id));
+      setPendingMessages((prev) =>
+        prev.filter((p) => !p.confirmedId || !confirmedIds.has(p.confirmedId))
+      );
+
+      // Mark any newly arrived unread incoming messages as read immediately
+      let maxUnreadIncomingId = 0;
+      for (const m of mapped) {
+        if (m.senderId === currentPartner.id && !m.read && m.id > maxUnreadIncomingId) {
+          maxUnreadIncomingId = m.id;
+        }
+      }
+      if (maxUnreadIncomingId > 0) {
+        markPartnerReadLive(currentPartner.id, maxUnreadIncomingId);
+      }
 
       setMessages((prev) => {
-        if (
+        const same =
           prev.length === mapped.length &&
-          prev.every((m, idx) => m.id === mapped[idx]?.id && m.read === mapped[idx]?.read)
-        ) {
-          return prev;
-        }
+          prev.every(
+            (m, idx) =>
+              m.id === mapped[idx]?.id &&
+              m.read === mapped[idx]?.read
+          );
+        if (same) return prev;
+
+        threadMessagesCacheRef.current.set(currentPartner.id, mapped);
         if (mapped.length > prev.length) {
-          setTimeout(() => scrollToBottom(true, false), 30);
+          const newest = mapped[mapped.length - 1];
+          const forceScroll = newest?.senderId === currentUser.id;
+          requestAnimationFrame(() => {
+            const didScroll = scrollToBottom(true, forceScroll);
+            if (!didScroll && newest && newest.senderId !== currentUser.id) {
+              setUnreadIncomingAlert(true);
+            }
+          });
         }
         return mapped;
       });
     },
-    [currentUser.id, titleMap, scrollToBottom]
+    [currentUser.id, titleMap, scrollToBottom, markPartnerReadLive]
   );
 
+  // Instant in-memory inbox derivation on Realtime updates
   const handleLiveInboxRows = useCallback(
     (rows: LiveDirectMessageRow[]) => {
-      if (rows.length > 0) {
-        void refreshInbox();
-      }
+      latestInboxRowsRef.current = rows;
+      rebuildConversationsFromRows(rows);
     },
-    [refreshInbox]
+    [rebuildConversationsFromRows]
   );
 
-  // Safety background sync every 25s
+  // Smart fallback sync: dormant while Realtime is live, fast when disconnected or tab wakes
   useEffect(() => {
-    const timer = setInterval(() => {
-      void refreshInbox();
+    const syncNow = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
       if (activePartnerRef.current) {
         void fetchMessages(activePartnerRef.current.id, true);
+      } else {
+        void refreshInbox();
       }
-    }, 25000);
+    };
 
-    return () => clearInterval(timer);
-  }, [refreshInbox, fetchMessages]);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        syncNow();
+      }
+    };
 
-  // Select a conversation partner
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    window.addEventListener("online", syncNow);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
+    const threadIsLive = realtimeEnabled && threadStatus === "live";
+    const inboxIsLive = realtimeEnabled && inboxStatus === "live";
+    const needsFallback = activePartner ? !threadIsLive : !inboxIsLive;
+
+    const timer = needsFallback
+      ? setInterval(syncNow, activePartner ? 3500 : 6500)
+      : null;
+
+    return () => {
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      window.removeEventListener("online", syncNow);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      if (timer) clearInterval(timer);
+    };
+  }, [realtimeEnabled, threadStatus, inboxStatus, activePartner, fetchMessages, refreshInbox]);
+
   const selectPartner = (partner: PartnerInfo) => {
+    if (partner.id !== initialPartner?.id) {
+      setHasSwitchedPartner(true);
+    }
+    partnerCacheRef.current.set(partner.id, partner);
+    const cachedMsgs = threadMessagesCacheRef.current.get(partner.id);
+    setMessages(cachedMsgs ?? []);
     setActivePartner(partner);
-    setSearchQuery("");
+    handleSearchChange("");
+    setUnreadIncomingAlert(false);
+    setConversations((prev) =>
+      prev.map((c) => (c.partner.id === partner.id ? { ...c, unreadCount: 0 } : c))
+    );
     setAllUsers((prev) => {
       const exists = prev.some((u) => u.id === partner.id);
       return exists ? prev : [partner, ...prev];
     });
+    if (cachedMsgs && cachedMsgs.length > 0) {
+      requestAnimationFrame(() => scrollToBottom(false, true));
+    }
     router.replace(`/messages?with=${partner.username}`, { scroll: false });
-    void fetchMessages(partner.id, false);
+    void fetchMessages(partner.id, Boolean(cachedMsgs && cachedMsgs.length > 0));
   };
 
-  // Back to inbox on mobile
   const handleBackToInbox = () => {
+    setHasSwitchedPartner(true);
     setActivePartner(null);
+    setUnreadIncomingAlert(false);
     router.replace("/messages", { scroll: false });
   };
 
-  // Send message
-  const handleSendMessage = async (e?: React.FormEvent) => {
+  const dispatchMessageSend = useCallback(
+    async (
+      partnerId: number,
+      content: string,
+      titleSlug: string | undefined,
+      clientId: string
+    ) => {
+      try {
+        const res = await fetch("/api/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            receiverId: partnerId,
+            content,
+            titleSlug: titleSlug ?? null,
+          }),
+        });
+
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          txid?: string;
+          message?: MessageItem;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok || !data.message) {
+          setPendingMessages((prev) =>
+            prev.map((p) =>
+              p.clientId === clientId
+                ? {
+                    ...p,
+                    deliveryStatus: "failed",
+                    error: data?.error || "Could not deliver message",
+                  }
+                : p
+            )
+          );
+          return;
+        }
+
+        const confirmed = data.message;
+        mergeConfirmedMessage(confirmed);
+
+        setPendingMessages((prev) =>
+          prev.map((p) =>
+            p.clientId === clientId
+              ? {
+                  ...p,
+                  id: confirmed.id,
+                  confirmedId: confirmed.id,
+                  createdAt: confirmed.createdAt,
+                  titleCard: confirmed.titleCard ?? p.titleCard,
+                  deliveryStatus: "sent",
+                }
+              : p
+          )
+        );
+
+        // Update sidebar preview right away
+        const partner = partnerCacheRef.current.get(partnerId);
+        if (partner) {
+          setConversations((prev) => {
+            const without = prev.filter((c) => c.partner.id !== partnerId);
+            return [
+              {
+                partner,
+                lastMessage:
+                  confirmed.content ||
+                  (confirmed.titleSlug ? `Recommended: ${confirmed.titleSlug}` : ""),
+                lastMessageAt: confirmed.createdAt,
+                isOutgoing: true,
+                unreadCount: 0,
+              },
+              ...without,
+            ];
+          });
+        }
+
+        if (data.txid && awaitTxIdRef.current) {
+          void awaitTxIdRef.current(String(data.txid), 6000)
+            .catch(() => null)
+            .finally(() => {
+              setPendingMessages((prev) =>
+                prev.filter((p) => p.clientId !== clientId)
+              );
+            });
+        } else {
+          setPendingMessages((prev) => prev.filter((p) => p.clientId !== clientId));
+        }
+      } catch {
+        setPendingMessages((prev) =>
+          prev.map((p) =>
+            p.clientId === clientId
+              ? {
+                  ...p,
+                  deliveryStatus: "failed",
+                  error: "Network error. Tap retry.",
+                }
+              : p
+          )
+        );
+      }
+    },
+    [mergeConfirmedMessage]
+  );
+
+  // Non-blocking optimistic send so rapid typing never stalls
+  const handleSendMessage = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activePartner) return;
     if (!inputText.trim() && !selectedTitleSlug) return;
 
     const content = inputText.trim();
     const titleSlug = selectedTitleSlug || undefined;
+    const matchedTitle = titleSlug
+      ? availableTitles.find((t) => t.slug === titleSlug) ?? null
+      : null;
 
-    // Optimistic UI update
-    const tempId = Date.now();
-    const matchedTitle = titleSlug ? availableTitles.find((t) => t.slug === titleSlug) ?? null : null;
-    const optimisticMsg: MessageItem = {
-      id: tempId,
+    const clientId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const optimisticId = nextTempIdRef.current;
+    nextTempIdRef.current -= 1;
+
+    const optimisticMsg: OptimisticMessageItem = {
+      id: optimisticId,
+      clientId,
       senderId: currentUser.id,
       receiverId: activePartner.id,
       content,
@@ -531,51 +898,71 @@ export function Messenger({
       read: false,
       createdAt: new Date().toISOString(),
       titleCard: matchedTitle,
+      deliveryStatus: "sending",
     };
 
-    setMessages((prev) => [...prev, optimisticMsg]);
+    setPendingMessages((prev) => [...prev, optimisticMsg]);
     setInputText("");
     setSelectedTitleSlug("");
     setShowTitlePicker(false);
-    setSending(true);
-    setTimeout(() => scrollToBottom(true, true), 30);
 
-    try {
-      const res = await fetch("/api/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          receiverId: activePartner.id,
-          content,
-          titleSlug,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.ok && data.message) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === tempId ? { ...m, id: data.message.id } : m)),
-          );
-          if (data.txid && awaitTxIdRef.current) {
-            await awaitTxIdRef.current(String(data.txid), 10000).catch(() => null);
-          }
-        }
-      }
-      void refreshInbox();
-    } catch {
-      // keep message in view
-    } finally {
-      setSending(false);
+    if (composerRef.current) {
+      composerRef.current.style.height = "auto";
     }
+
+    requestAnimationFrame(() => scrollToBottom(true, true));
+    void dispatchMessageSend(activePartner.id, content, titleSlug, clientId);
   };
 
-  // Combined live users for search in left sidebar
+  const handleRetryFailed = (failed: OptimisticMessageItem) => {
+    setPendingMessages((prev) =>
+      prev.map((p) =>
+        p.clientId === failed.clientId
+          ? { ...p, deliveryStatus: "sending", error: undefined }
+          : p
+      )
+    );
+    void dispatchMessageSend(
+      failed.receiverId,
+      failed.content,
+      failed.titleSlug ?? undefined,
+      failed.clientId
+    );
+  };
+
+  const handleDismissFailed = (clientId: string) => {
+    setPendingMessages((prev) => prev.filter((p) => p.clientId !== clientId));
+  };
+
+  const displayedMessages = useMemo(() => {
+    if (!activePartner) return [];
+    const activeMsgs = messages.filter(
+      (m) =>
+        (m.senderId === currentUser.id && m.receiverId === activePartner.id) ||
+        (m.senderId === activePartner.id && m.receiverId === currentUser.id)
+    );
+    const confirmedIds = new Set(activeMsgs.map((m) => m.id));
+    const unresolvedPending = pendingMessages.filter(
+      (p) =>
+        p.receiverId === activePartner.id &&
+        (!p.confirmedId || !confirmedIds.has(p.confirmedId))
+    );
+    return sortMessagesChronological([...activeMsgs, ...unresolvedPending]);
+  }, [activePartner, currentUser.id, messages, pendingMessages]);
+
+  const lastOutgoingMessageId = useMemo(() => {
+    for (let i = displayedMessages.length - 1; i >= 0; i--) {
+      if (displayedMessages[i].senderId === currentUser.id) {
+        return displayedMessages[i].id;
+      }
+    }
+    return null;
+  }, [displayedMessages, currentUser.id]);
+
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
     const map = new Map<number, PartnerInfo>();
-    // First from in-memory allUsers
     for (const u of allUsers) {
       if (
         u.username.toLowerCase().includes(q) ||
@@ -584,35 +971,69 @@ export function Messenger({
         map.set(u.id, u);
       }
     }
-    // Then from server search results
     for (const u of serverSearchResults) {
       map.set(u.id, u);
     }
-    // Never show self in search results
     map.delete(currentUser.id);
     return Array.from(map.values());
   }, [searchQuery, allUsers, serverSearchResults, currentUser.id]);
 
-  // Filtered titles for title recommendation picker
   const filteredAvailableTitles = titlePickerSearch.trim()
     ? availableTitles.filter((t) =>
-        t.name.toLowerCase().includes(titlePickerSearch.toLowerCase()),
+        t.name.toLowerCase().includes(titlePickerSearch.toLowerCase())
       )
     : availableTitles;
 
   const isChatOpenOnMobile = activePartner !== null;
 
-  // Lock body scroll and prevent background shifting on mobile/tablet when chat is actively open
+  // Lock page background + bind single chat shell to visualViewport on mobile keyboards
   useEffect(() => {
-    if (isChatOpenOnMobile) {
-      document.body.classList.add("messenger-chat-active");
-      document.documentElement.classList.add("messenger-chat-active");
-      return () => {
-        document.body.classList.remove("messenger-chat-active");
-        document.documentElement.classList.remove("messenger-chat-active");
-      };
+    if (!isChatOpenOnMobile) {
+      return;
     }
-  }, [isChatOpenOnMobile]);
+
+    document.body.classList.add("messenger-chat-active");
+    document.documentElement.classList.add("messenger-chat-active");
+
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const syncViewport = () => {
+      if (!mq.matches) {
+        setMobileViewportBox(null);
+        return;
+      }
+      const vv = window.visualViewport;
+      if (vv) {
+        setMobileViewportBox({
+          top: Math.max(0, Math.round(vv.offsetTop)),
+          height: Math.max(260, Math.round(vv.height)),
+        });
+      } else {
+        setMobileViewportBox({
+          top: 0,
+          height: window.innerHeight,
+        });
+      }
+      requestAnimationFrame(() => scrollToBottom(false, false));
+    };
+
+    const initRaf = requestAnimationFrame(syncViewport);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", syncViewport);
+    vv?.addEventListener("scroll", syncViewport);
+    window.addEventListener("resize", syncViewport);
+
+    return () => {
+      cancelAnimationFrame(initRaf);
+      document.body.classList.remove("messenger-chat-active");
+      document.documentElement.classList.remove("messenger-chat-active");
+      vv?.removeEventListener("resize", syncViewport);
+      vv?.removeEventListener("scroll", syncViewport);
+      window.removeEventListener("resize", syncViewport);
+    };
+  }, [isChatOpenOnMobile, scrollToBottom]);
+
+  const effectiveStatus = activePartner && realtimeEnabled ? threadStatus : inboxStatus;
+  const isRealtimeLive = effectiveStatus === "live";
 
   return (
     <div
@@ -620,46 +1041,62 @@ export function Messenger({
       data-chat-active={isChatOpenOnMobile ? "true" : "false"}
       className={
         isChatOpenOnMobile
-          ? "max-lg:fixed max-lg:inset-0 max-lg:z-50 max-lg:h-[100dvh] max-lg:w-screen max-lg:p-0 max-lg:m-0 max-lg:overflow-hidden mx-auto max-w-6xl px-2 py-4 sm:px-6 sm:py-8 lg:p-6"
-          : "mx-auto max-w-6xl px-2 py-4 sm:px-6 sm:py-8"
+          ? "lg:mx-auto lg:max-w-6xl lg:px-6 lg:py-8"
+          : "mx-auto max-w-6xl px-2 py-3 sm:px-6 sm:py-8"
       }
     >
       {realtimeEnabled && sealedInbox ? (
         <LiveInboxSubscriber
           sealedQuery={sealedInbox}
+          initialData={initialInboxLiveRows ?? undefined}
           refreshQuery={refreshInboxSeal}
           onUpdate={handleLiveInboxRows}
-          onStatusChange={setRealtimeStatus}
+          onStatusChange={setInboxStatus}
         />
       ) : null}
       {realtimeEnabled && activePartner && activeSealedThread ? (
         <LiveThreadSubscriber
           key={activePartner.id}
           sealedQuery={activeSealedThread}
+          initialData={
+            !hasSwitchedPartner &&
+            initialThreadLiveRows &&
+            activePartner.id === initialPartner?.id
+              ? initialThreadLiveRows
+              : undefined
+          }
           refreshQuery={refreshThreadSeal}
           onRows={handleLiveThreadRows}
+          onStatusChange={setThreadStatus}
           onBindAwaitTxId={bindAwaitTxId}
         />
       ) : null}
-      {/* Container simulating Instagram Direct Web Interface */}
+
+      {/* Single fixed visualViewport-synced container on mobile chat, grid panel on desktop */}
       <div
-        className={`panel grain bg-ink/90 shadow-2xl backdrop-blur-xl ${
+        style={
+          isChatOpenOnMobile && mobileViewportBox
+            ? {
+                top: `${mobileViewportBox.top}px`,
+                height: `${mobileViewportBox.height}px`,
+              }
+            : undefined
+        }
+        className={`panel grain bg-ink shadow-2xl lg:bg-ink/95 lg:backdrop-blur-xl ${
           isChatOpenOnMobile
-            ? "max-lg:fixed max-lg:inset-0 max-lg:z-50 max-lg:h-[100dvh] max-lg:w-screen max-lg:rounded-none max-lg:border-0 flex flex-col lg:grid lg:grid-cols-[320px_1fr] lg:h-[calc(100dvh-130px)] lg:min-h-[520px] lg:max-h-[820px] lg:rounded-xl lg:border lg:border-line overflow-hidden"
-            : "flex lg:grid lg:grid-cols-[320px_1fr] h-[calc(100dvh-130px)] min-h-[520px] max-h-[820px] rounded-xl border border-line overflow-hidden"
+            ? "max-lg:fixed max-lg:inset-x-0 max-lg:top-0 max-lg:z-50 max-lg:h-[100dvh] max-lg:w-full max-lg:rounded-none max-lg:border-0 flex flex-col lg:grid lg:grid-cols-[320px_1fr] lg:h-[calc(100dvh-130px)] lg:min-h-[520px] lg:max-h-[820px] lg:rounded-xl lg:border lg:border-line overflow-hidden min-h-0"
+            : "flex lg:grid lg:grid-cols-[320px_1fr] h-[calc(100dvh-10.5rem)] min-h-[420px] sm:h-[calc(100dvh-130px)] sm:min-h-[520px] max-h-[820px] rounded-xl border border-line overflow-hidden min-h-0"
         }`}
       >
         {/* ================= LEFT SIDEBAR (Inbox & Threads) ================= */}
-        {/* Hidden on mobile/tablet when chat is open */}
         <aside
-          className={`h-full flex-col border-b border-line lg:border-b-0 lg:border-r w-full lg:w-[320px] shrink-0 ${
+          className={`h-full min-h-0 flex-col border-b border-line lg:border-b-0 lg:border-r w-full lg:w-[320px] shrink-0 ${
             isChatOpenOnMobile ? "hidden lg:flex" : "flex"
           }`}
         >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-line px-4 py-3.5 sm:px-5">
-            <div className="flex items-center gap-2.5">
-              <span className="display grid h-8 w-8 place-items-center overflow-hidden bg-paper text-xs font-bold text-ink">
+          <div className="shrink-0 flex items-center justify-between border-b border-line px-4 py-3.5 sm:px-5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="display grid h-8 w-8 shrink-0 place-items-center overflow-hidden bg-paper text-xs font-bold text-ink">
                 {currentUser.avatarUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
@@ -671,41 +1108,51 @@ export function Messenger({
                   currentUser.avatarGlyph
                 )}
               </span>
-              <div>
-                <span className="display block text-sm font-semibold tracking-tight text-paper">
+              <div className="min-w-0">
+                <span className="display block text-sm font-semibold tracking-tight text-paper truncate">
                   {currentUser.displayName}
                 </span>
-                <span className="mono block text-[9px] text-mute">@{currentUser.username}</span>
+                <span className="mono block text-[9px] text-mute truncate">
+                  @{currentUser.username}
+                </span>
               </div>
             </div>
-            <div className="mono flex items-center gap-1.5 rounded-full border border-paper/20 bg-paper/5 px-2.5 py-1 text-[9px] text-paper">
+
+            <div className="mono flex shrink-0 items-center gap-1.5 rounded-full border border-paper/20 bg-paper/5 px-2.5 py-1 text-[9px] text-paper">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  realtimeStatus === "ready" || realtimeStatus === "connected"
-                    ? "animate-pulse bg-emerald-400"
-                    : "bg-amber-400"
+                  isRealtimeLive ? "animate-pulse bg-emerald-400" : "bg-amber-400"
                 }`}
               />
-              <span>{realtimeEnabled ? `Live · ${realtimeStatus}` : "Direct · Live"}</span>
+              <span>
+                {realtimeEnabled
+                  ? isRealtimeLive
+                    ? "Live"
+                    : `Sync · ${effectiveStatus}`
+                  : "Auto-sync"}
+              </span>
             </div>
           </div>
 
-          {/* Search Box */}
-          <div className="border-b border-line px-3.5 py-2.5">
+          <div className="shrink-0 border-b border-line px-3.5 py-2.5">
             <div className="relative">
               <input
-                type="text"
+                type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Search panelist or username..."
-                className="w-full rounded-lg border border-line bg-black/40 px-3 py-1.5 pl-8 text-xs text-paper placeholder:text-mute focus:border-paper focus:outline-none"
+                autoComplete="off"
+                className="w-full rounded-lg border border-line bg-black/40 px-3 py-2 pl-8 text-[16px] sm:text-xs text-paper placeholder:text-mute focus:border-paper focus:outline-none"
               />
-              <span className="absolute left-2.5 top-2 text-xs text-mute">🔍</span>
+              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-mute">
+                🔍
+              </span>
               {searchQuery ? (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2.5 top-2 text-[10px] text-mute hover:text-paper"
+                  onClick={() => handleSearchChange("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-mute hover:text-paper"
                 >
                   ✕
                 </button>
@@ -713,19 +1160,24 @@ export function Messenger({
             </div>
           </div>
 
-          {/* Thread List / Search Results */}
-          <div className="flex-1 overflow-y-auto divide-y divide-line/40">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y divide-y divide-line/40">
             {searchQuery.trim() ? (
               <div>
                 <div className="mono bg-white/[0.02] px-4 py-2 text-[9px] uppercase tracking-wider text-mute flex items-center justify-between">
                   <span>Search Results ({filteredUsers.length})</span>
                   {isSearchingUsers ? (
-                    <span className="animate-pulse text-amber-400 text-[8.5px]">searching...</span>
+                    <span className="animate-pulse text-amber-400 text-[8.5px]">
+                      searching...
+                    </span>
                   ) : null}
                 </div>
                 {filteredUsers.length === 0 ? (
                   <div className="p-6 text-center text-xs text-dim">
-                    <p>{isSearchingUsers ? "Searching for panelists..." : `No panelists matched "${searchQuery}".`}</p>
+                    <p>
+                      {isSearchingUsers
+                        ? "Searching for panelists..."
+                        : `No panelists matched "${searchQuery}".`}
+                    </p>
                     <div className="mt-3">
                       <Link
                         href={`/library?q=${encodeURIComponent(searchQuery)}&tab=users`}
@@ -741,11 +1193,9 @@ export function Messenger({
                       key={u.id}
                       type="button"
                       onClick={() => selectPartner(u)}
-                      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-white/5 group"
+                      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-white/5"
                     >
-                      <div className="display grid h-10 w-10 shrink-0 place-items-center border border-line bg-black/50 text-sm text-paper">
-                        {u.avatarGlyph}
-                      </div>
+                      <PartnerAvatar partner={u} roundedClass="" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-xs font-medium text-paper">
@@ -757,7 +1207,9 @@ export function Messenger({
                             {u.experienceLevel}
                           </span>
                         </div>
-                        <span className="mono block text-[10px] text-mute">@{u.username}</span>
+                        <span className="mono block text-[10px] text-mute">
+                          @{u.username}
+                        </span>
                       </div>
                     </button>
                   ))
@@ -788,21 +1240,17 @@ export function Messenger({
                             : "hover:bg-white/5"
                         }`}
                       >
-                        {/* Avatar */}
                         <div className="relative shrink-0">
-                          <div className="display grid h-10 w-10 place-items-center rounded-full border border-line bg-black/60 text-xs font-bold text-paper">
-                            {c.partner.avatarGlyph}
-                          </div>
-                          {c.unreadCount > 0 && (
+                          <PartnerAvatar partner={c.partner} />
+                          {c.unreadCount > 0 ? (
                             <span className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[9px] font-bold text-white shadow">
                               {c.unreadCount}
                             </span>
-                          )}
+                          ) : null}
                         </div>
 
-                        {/* Details */}
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span
                               className={`truncate text-xs font-semibold ${
                                 c.unreadCount > 0 ? "text-paper" : "text-paper/90"
@@ -810,21 +1258,27 @@ export function Messenger({
                             >
                               {c.partner.displayName}
                             </span>
-                            <span className="mono text-[9px] text-mute">{timeAgo}</span>
+                            <span className="mono shrink-0 text-[9px] text-mute">
+                              {timeAgo}
+                            </span>
                           </div>
 
                           <div className="mt-0.5 flex items-center justify-between gap-1">
                             <p
                               className={`truncate text-[11px] ${
-                                c.unreadCount > 0 ? "font-medium text-paper" : "text-dim"
+                                c.unreadCount > 0
+                                  ? "font-medium text-paper"
+                                  : "text-dim"
                               }`}
                             >
-                              {c.isOutgoing ? <span className="text-mute">You: </span> : null}
+                              {c.isOutgoing ? (
+                                <span className="text-mute">You: </span>
+                              ) : null}
                               {c.lastMessage}
                             </p>
-                            {c.unreadCount > 0 && (
+                            {c.unreadCount > 0 ? (
                               <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
-                            )}
+                            ) : null}
                           </div>
                         </div>
                       </button>
@@ -832,29 +1286,29 @@ export function Messenger({
                   })
                 )}
 
-                {/* Suggestions / Discover Panelists Section */}
                 <div className="border-t border-line bg-black/20 p-3">
                   <div className="mono mb-2 px-1 text-[9px] uppercase tracking-wider text-mute">
                     Community Panelists
                   </div>
                   <div className="space-y-1">
-                    {allUsers.slice(0, 4).map((u) => (
+                    {allUsers.slice(0, 6).map((u) => (
                       <button
                         key={u.id}
                         type="button"
                         onClick={() => selectPartner(u)}
-                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-white/5"
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-white/5"
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="display grid h-6 w-6 place-items-center rounded-full border border-line bg-black text-[10px] text-paper">
-                            {u.avatarGlyph}
-                          </span>
-                          <span className="text-[11px] text-paper truncate max-w-[150px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <PartnerAvatar
+                            partner={u}
+                            sizeClass="h-6 w-6 text-[10px]"
+                          />
+                          <span className="text-[11px] text-paper truncate">
                             {u.displayName}
                           </span>
                         </div>
                         <span
-                          className={`mono text-[8px] uppercase ${LEVEL_COLORS[u.experienceLevel] || ""}`}
+                          className={`mono shrink-0 text-[8px] uppercase ${LEVEL_COLORS[u.experienceLevel] || ""}`}
                         >
                           {u.experienceLevel}
                         </span>
@@ -868,36 +1322,37 @@ export function Messenger({
         </aside>
 
         {/* ================= RIGHT PANE (Chat Window) ================= */}
-        {/* Visible when activePartner is selected, or always on desktop */}
         <main
-          className={`h-full flex-col bg-black/20 flex-1 min-w-0 overflow-hidden ${
+          className={`h-full min-h-0 flex-col bg-black/20 flex-1 min-w-0 overflow-hidden ${
             !isChatOpenOnMobile ? "hidden lg:flex" : "flex"
           }`}
         >
           {activePartner ? (
             <>
               {/* Chat Header */}
-              <div className="shrink-0 flex items-center justify-between border-b border-line px-3 py-2.5 sm:px-5 sm:py-3.5 bg-ink/95 backdrop-blur-md">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-line px-3 py-2.5 sm:px-5 sm:py-3 bg-ink/95 backdrop-blur-md">
                 <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                  {/* Mobile/Tablet Back Button to return to Inbox */}
                   <button
                     type="button"
                     onClick={handleBackToInbox}
-                    className="flex items-center gap-1.5 rounded-lg border border-line bg-white/5 px-2.5 py-1.5 text-xs text-paper hover:bg-white/10 active:scale-95 lg:hidden shrink-0"
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-line bg-white/5 px-2.5 py-1.5 text-xs text-paper hover:bg-white/10 active:scale-95 lg:hidden shrink-0"
                     title="Back to inbox"
                   >
                     <span className="text-sm font-bold leading-none">←</span>
-                    <span className="mono text-[10px] font-semibold leading-none">Inbox</span>
+                    <span className="mono text-[10px] font-semibold leading-none">
+                      Inbox
+                    </span>
                   </button>
 
-                  <Link
-                    href={`/u/${activePartner.username}`}
-                    className="display grid h-8 w-8 sm:h-9 sm:w-9 shrink-0 place-items-center rounded-full border border-line bg-ink text-xs sm:text-sm font-bold text-paper"
-                  >
-                    {activePartner.avatarGlyph}
+                  <Link href={`/u/${activePartner.username}`} className="shrink-0">
+                    <PartnerAvatar
+                      partner={activePartner}
+                      sizeClass="h-8 w-8 sm:h-9 sm:w-9 text-xs sm:text-sm"
+                    />
                   </Link>
-                  <div className="min-w-0 truncate">
-                    <div className="flex items-center gap-1.5 truncate">
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <Link
                         href={`/u/${activePartner.username}`}
                         className="text-xs sm:text-sm font-semibold text-paper hover:underline truncate"
@@ -905,183 +1360,138 @@ export function Messenger({
                         {activePartner.displayName}
                       </Link>
                       <span
-                        className={`mono rounded px-1.5 py-0.2 text-[7.5px] sm:text-[8px] uppercase ${LEVEL_COLORS[activePartner.experienceLevel] || ""}`}
+                        className={`mono shrink-0 rounded px-1.5 py-0.2 text-[7.5px] sm:text-[8px] uppercase ${LEVEL_COLORS[activePartner.experienceLevel] || ""}`}
                       >
                         {activePartner.experienceLevel}
                       </span>
                     </div>
-                    <span className="mono block text-[9px] text-mute truncate">
-                      @{activePartner.username}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="mono text-[9px] text-mute truncate">
+                        @{activePartner.username}
+                      </span>
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          isRealtimeLive ? "bg-emerald-400" : "bg-amber-400"
+                        }`}
+                        title={isRealtimeLive ? "Realtime live" : `Status: ${effectiveStatus}`}
+                      />
+                    </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   <Link
                     href={`/u/${activePartner.username}`}
-                    className="mono rounded border border-line px-2.5 py-1 text-[9px] text-dim transition-colors hover:border-paper hover:text-paper"
+                    className="mono rounded border border-line px-2.5 py-1.5 text-[9px] text-dim transition-colors hover:border-paper hover:text-paper"
                   >
                     Profile →
                   </Link>
                 </div>
               </div>
 
-              {/* Messages Feed */}
-              <div
-                ref={messagesContainerRef}
-                className="flex-1 overflow-y-auto overscroll-y-contain p-3 sm:p-5 space-y-3"
-                style={{ WebkitOverflowScrolling: "touch" }}
-              >
-                {/* Intro Card (compact on mobile) */}
-                <div className="my-2 flex flex-col items-center justify-center text-center sm:my-4">
-                  <div className="display grid h-10 w-10 sm:h-14 sm:w-14 place-items-center rounded-full border border-line bg-black/60 text-lg sm:text-2xl text-paper">
-                    {activePartner.avatarGlyph}
+              {/* Scrollable Messages Feed */}
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <div
+                  ref={messagesContainerRef}
+                  onScroll={() => {
+                    const el = messagesContainerRef.current;
+                    if (!el) return;
+                    if (el.scrollHeight - el.scrollTop - el.clientHeight < 90) {
+                      setUnreadIncomingAlert(false);
+                    }
+                  }}
+                  className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y p-3 sm:p-5 space-y-2.5"
+                >
+                  <div className="my-2 flex flex-col items-center justify-center text-center sm:my-4">
+                    <PartnerAvatar
+                      partner={activePartner}
+                      sizeClass="h-10 w-10 sm:h-14 sm:w-14 text-lg sm:text-2xl"
+                    />
+                    <h4 className="display mt-1.5 text-sm sm:text-base text-paper">
+                      {activePartner.displayName}
+                    </h4>
+                    <p className="mono text-[9px] sm:text-[10px] text-mute">
+                      @{activePartner.username}
+                    </p>
+                    <p className="mt-1 hidden max-w-xs text-xs text-dim sm:block">
+                      Direct discussions, anime recommendations, and spoiler-safe advice.
+                    </p>
+                    <div className="mt-2 h-px w-16 bg-line" />
                   </div>
-                  <h4 className="display mt-1 text-sm sm:text-base text-paper">
-                    {activePartner.displayName}
-                  </h4>
-                  <p className="mono text-[9px] sm:text-[10px] text-mute">@{activePartner.username}</p>
-                  <p className="mt-1 hidden max-w-xs text-xs text-dim sm:block">
-                    Direct discussions, anime recommendations, and spoiler-safe advice.
-                  </p>
-                  <div className="mt-2 h-px w-16 bg-line" />
+
+                  {loadingMessages ? (
+                    <div className="flex justify-center p-6 text-xs text-mute">
+                      Loading conversation...
+                    </div>
+                  ) : displayedMessages.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-mute">
+                      Say hello to @{activePartner.username}! Start discussing anime and manga titles.
+                    </div>
+                  ) : (
+                    displayedMessages.map((msg, index) => {
+                      const isMine = msg.senderId === currentUser.id;
+                      const prevMsg = displayedMessages[index - 1];
+                      const isSequential = Boolean(
+                        prevMsg && prevMsg.senderId === msg.senderId
+                      );
+                      const showDateDivider =
+                        !prevMsg ||
+                        new Date(prevMsg.createdAt).toDateString() !==
+                          new Date(msg.createdAt).toDateString();
+                      const optimistic =
+                        "deliveryStatus" in msg
+                          ? (msg as OptimisticMessageItem)
+                          : null;
+
+                      return (
+                        <div
+                          key={optimistic ? optimistic.clientId : msg.id}
+                          className="space-y-2"
+                        >
+                          {showDateDivider ? (
+                            <div className="flex justify-center py-1">
+                              <span className="mono rounded-full border border-line/60 bg-black/50 px-2.5 py-0.5 text-[8.5px] text-mute">
+                                {formatDateDivider(msg.createdAt)}
+                              </span>
+                            </div>
+                          ) : null}
+                          <MessageBubble
+                            msg={msg}
+                            isMine={isMine}
+                            isSequential={isSequential && !showDateDivider}
+                            isLastOutgoing={msg.id === lastOutgoingMessageId}
+                            activePartner={activePartner}
+                            onRetry={
+                              optimistic?.deliveryStatus === "failed"
+                                ? () => handleRetryFailed(optimistic)
+                                : undefined
+                            }
+                            onDismissFailed={
+                              optimistic?.deliveryStatus === "failed"
+                                ? () => handleDismissFailed(optimistic.clientId)
+                                : undefined
+                            }
+                          />
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
 
-                {loadingMessages ? (
-                  <div className="flex justify-center p-6 text-xs text-mute">
-                    Loading conversation...
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-mute">
-                    Say hello to @{activePartner.username}! Start discussing anime and manga titles.
-                  </div>
-                ) : (
-                  messages.map((msg, index) => {
-                    const isMine = msg.senderId === currentUser.id;
-                    const prevMsg = messages[index - 1];
-                    const isSequential = prevMsg && prevMsg.senderId === msg.senderId;
-
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
-                      >
-                        <div
-                          className={`flex max-w-[88%] sm:max-w-[75%] items-end gap-1.5 sm:gap-2 ${
-                            isMine ? "flex-row-reverse" : "flex-row"
-                          }`}
-                        >
-                          {!isMine && !isSequential && (
-                            <span className="display grid h-6 w-6 sm:h-7 sm:w-7 shrink-0 place-items-center rounded-full border border-line bg-ink text-[9px] sm:text-[10px] font-bold text-paper">
-                              {activePartner.avatarGlyph}
-                            </span>
-                          )}
-                          {!isMine && isSequential && <div className="w-6 sm:w-7 shrink-0" />}
-
-                          {/* Message Bubble */}
-                          <div
-                            className={`group relative px-3.5 py-2 sm:px-4 sm:py-2.5 text-[12.5px] sm:text-[13px] leading-relaxed transition-all ${
-                              isMine
-                                ? "rounded-2xl rounded-br-sm bg-gradient-to-r from-neutral-200 to-white text-black shadow-md font-normal"
-                                : "rounded-2xl rounded-bl-sm border border-line bg-[#161616] text-[#e0e0e0] shadow-sm"
-                            }`}
-                          >
-                            {/* Message text */}
-                            {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
-
-                            {/* ================= EMBEDDED ANIME POSTER CARD ================= */}
-                            {msg.titleCard && (
-                              <div className="mt-2.5 overflow-hidden rounded-lg border border-line/80 bg-black/70 shadow-md">
-                                <div className="flex items-stretch gap-2.5 p-2 sm:p-2.5">
-                                  {/* Poster Art Visual */}
-                                  <Link
-                                    href={`/title/${msg.titleSlug}`}
-                                    className="relative flex w-14 sm:w-16 shrink-0 flex-col justify-between overflow-hidden rounded border border-line/80 bg-ink-raise p-1.5 aspect-[3/4]"
-                                    style={{
-                                      borderColor: msg.titleCard.accent || "var(--color-line)",
-                                    }}
-                                  >
-                                    <div className="absolute inset-0 bg-gradient-to-t from-ink via-transparent to-transparent opacity-80" />
-                                    <div className="absolute inset-0 flex items-center justify-center opacity-30 select-none">
-                                      <span
-                                        className="display text-2xl sm:text-3xl font-bold"
-                                        style={{ color: msg.titleCard.accent || "#fff" }}
-                                      >
-                                        {msg.titleCard.glyph || "零"}
-                                      </span>
-                                    </div>
-                                    <div className="relative flex justify-between items-center text-[7px] mono text-mute">
-                                      <span className="uppercase">{msg.titleCard.format}</span>
-                                      {msg.titleCard.year ? <span>{msg.titleCard.year}</span> : null}
-                                    </div>
-                                    <div className="relative mt-auto">
-                                      <span
-                                        className="display line-clamp-1 text-[8.5px] font-bold text-paper"
-                                        style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
-                                      >
-                                        {msg.titleCard.name}
-                                      </span>
-                                    </div>
-                                  </Link>
-
-                                  {/* Poster Info & Link */}
-                                  <div className="flex flex-1 flex-col justify-between py-0.5 min-w-0">
-                                    <div>
-                                      <div className="flex items-center justify-between gap-1">
-                                        <span className="mono text-[7.5px] sm:text-[8px] uppercase tracking-wider text-mute">
-                                          {msg.titleCard.format} recommendation
-                                        </span>
-                                        {msg.titleCard.rating ? (
-                                          <span
-                                            className="mono text-[8.5px] font-bold"
-                                            style={{ color: msg.titleCard.accent || "#fbbf24" }}
-                                          >
-                                            ★ {msg.titleCard.rating.toFixed(1)}
-                                          </span>
-                                        ) : null}
-                                      </div>
-                                      <Link
-                                        href={`/title/${msg.titleSlug}`}
-                                        className="display block mt-1 text-xs sm:text-sm font-bold text-paper hover:underline truncate"
-                                      >
-                                        {msg.titleCard.name}
-                                      </Link>
-                                    </div>
-
-                                    <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-line/60 pt-1">
-                                      <Link
-                                        href={`/title/${msg.titleSlug}`}
-                                        className="mono inline-flex items-center gap-1 text-[8.5px] sm:text-[9px] text-paper hover:underline"
-                                      >
-                                        <span>View Title Guide</span>
-                                        <span>→</span>
-                                      </Link>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Timestamp */}
-                            <span
-                              className={`mono mt-1 block text-[7.5px] sm:text-[8px] opacity-60 ${
-                                isMine ? "text-right text-black/80" : "text-left text-mute"
-                              }`}
-                            >
-                              {formatMessageTime(msg.createdAt)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-                <div ref={messagesEndRef} />
+                {unreadIncomingAlert ? (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom(true, true)}
+                    className="mono absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-paper/40 bg-ink/95 px-3.5 py-1.5 text-[10px] text-paper shadow-lg hover:bg-paper hover:text-ink"
+                  >
+                    New message ↓
+                  </button>
+                ) : null}
               </div>
 
-              {/* Quick Title Selector Dropdown with Posters */}
-              {showTitlePicker && (
-                <div className="border-t border-line bg-ink/95 p-3 backdrop-blur-md shadow-2xl">
+              {/* Quick Title Selector Drawer */}
+              {showTitlePicker ? (
+                <div className="shrink-0 border-t border-line bg-ink/95 p-3 backdrop-blur-md shadow-2xl">
                   <div className="flex items-center justify-between mb-2">
                     <span className="mono text-[9px] uppercase tracking-wider text-paper">
                       Select Anime to Recommend:
@@ -1096,14 +1506,15 @@ export function Messenger({
                   </div>
 
                   <input
-                    type="text"
+                    type="search"
                     value={titlePickerSearch}
                     onChange={(e) => setTitlePickerSearch(e.target.value)}
                     placeholder="Filter anime titles..."
-                    className="mb-2 w-full rounded border border-line bg-black/60 px-2.5 py-1 text-xs text-paper placeholder:text-mute focus:outline-none"
+                    autoComplete="off"
+                    className="mb-2 w-full rounded border border-line bg-black/60 px-3 py-1.5 text-[16px] sm:text-xs text-paper placeholder:text-mute focus:border-paper focus:outline-none"
                   />
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-28 sm:max-h-36 overflow-y-auto overscroll-y-contain touch-pan-y">
                     {filteredAvailableTitles.map((t) => (
                       <button
                         key={t.slug}
@@ -1126,7 +1537,9 @@ export function Messenger({
                           {t.glyph || t.name.charAt(0)}
                         </span>
                         <div className="min-w-0 flex-1 truncate">
-                          <span className="block text-xs font-semibold truncate">{t.name}</span>
+                          <span className="block text-xs font-semibold truncate">
+                            {t.name}
+                          </span>
                           <span className="mono block text-[8px] text-mute uppercase">
                             {t.format} {t.year ? `· ${t.year}` : ""}
                           </span>
@@ -1135,13 +1548,15 @@ export function Messenger({
                     ))}
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Selected Title Badge */}
-              {selectedTitleSlug && (
-                <div className="flex items-center justify-between border-t border-line bg-paper/5 px-3 py-1.5 sm:px-4 sm:py-2">
+              {selectedTitleSlug ? (
+                <div className="shrink-0 flex items-center justify-between border-t border-line bg-paper/5 px-3 py-1.5 sm:px-4 sm:py-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="mono text-[8.5px] text-mute shrink-0">Recommending:</span>
+                    <span className="mono text-[8.5px] text-mute shrink-0">
+                      Recommending:
+                    </span>
                     <span className="display text-xs text-paper truncate">
                       {availableTitles.find((t) => t.slug === selectedTitleSlug)?.name}
                     </span>
@@ -1154,37 +1569,73 @@ export function Messenger({
                     Remove ✕
                   </button>
                 </div>
-              )}
+              ) : null}
 
-              {/* Input Bar */}
-              <div className="shrink-0 border-t border-line bg-black/80 backdrop-blur-md p-2.5 sm:p-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0.75rem))]">
-                <form onSubmit={handleSendMessage} className="flex items-center gap-2">
-                  {/* Share Anime Recommendation Button with Poster icon */}
+              {/* Composer Bar */}
+              <div className="shrink-0 border-t border-line bg-black/85 backdrop-blur-md p-2.5 sm:p-3.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0.625rem))]">
+                <form onSubmit={handleSendMessage} className="flex items-end gap-2">
                   <button
                     type="button"
                     onClick={() => setShowTitlePicker((prev) => !prev)}
                     title="Recommend Anime with Poster"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line bg-white/5 text-sm sm:text-base transition-colors hover:border-paper hover:bg-white/10 active:scale-95"
+                    aria-label="Recommend anime title"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-line bg-white/5 text-base transition-colors hover:border-paper hover:bg-white/10 active:scale-95"
                   >
                     🎬
                   </button>
 
-                  {/* Message Input */}
-                  <div className="relative flex-1">
-                    <input
-                      type="text"
+                  <div className="relative flex-1 min-w-0">
+                    <textarea
+                      ref={composerRef}
+                      rows={1}
                       value={inputText}
-                      onChange={(e) => setInputText(e.target.value)}
+                      onFocus={() => {
+                        requestAnimationFrame(() => scrollToBottom(false, false));
+                        window.setTimeout(() => {
+                          const vv = window.visualViewport;
+                          if (vv && window.matchMedia("(max-width: 1023px)").matches) {
+                            setMobileViewportBox({
+                              top: Math.max(0, Math.round(vv.offsetTop)),
+                              height: Math.max(260, Math.round(vv.height)),
+                            });
+                          }
+                          scrollToBottom(false, false);
+                        }, 280);
+                      }}
+                      onBlur={() => {
+                        if (window.matchMedia("(max-width: 1023px)").matches) {
+                          window.setTimeout(() => {
+                            if (window.scrollX !== 0 || window.scrollY !== 0) {
+                              window.scrollTo(0, 0);
+                            }
+                          }, 100);
+                        }
+                      }}
+                      onChange={(e) => {
+                        setInputText(e.target.value);
+                        const el = e.currentTarget;
+                        el.style.height = "auto";
+                        el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          handleSendMessage();
+                        }
+                      }}
                       placeholder={`Message @${activePartner.username}...`}
-                      className="w-full rounded-full border border-line bg-black/40 px-4 py-2.5 sm:px-5 text-xs sm:text-sm text-paper placeholder:text-mute focus:border-paper focus:outline-none"
+                      enterKeyHint="send"
+                      autoComplete="off"
+                      maxLength={2000}
+                      className="block w-full max-h-28 resize-none overflow-y-auto rounded-2xl border border-line bg-black/40 px-4 py-2.5 text-[16px] leading-snug sm:text-sm text-paper placeholder:text-mute focus:border-paper focus:outline-none"
                     />
                   </div>
 
-                  {/* Send Button */}
                   <button
                     type="submit"
-                    disabled={sending || (!inputText.trim() && !selectedTitleSlug)}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-paper text-ink transition-transform hover:scale-105 active:scale-95 disabled:opacity-40"
+                    aria-label="Send message"
+                    disabled={!inputText.trim() && !selectedTitleSlug}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-paper text-ink transition-transform hover:scale-105 active:scale-95 disabled:opacity-35"
                   >
                     <svg className="h-4 w-4 fill-current rotate-90" viewBox="0 0 24 24">
                       <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
@@ -1194,12 +1645,13 @@ export function Messenger({
               </div>
             </>
           ) : (
-            /* Empty State: No Conversation Selected */
             <div className="flex h-full flex-col items-center justify-center p-6 text-center">
               <div className="display grid h-20 w-20 place-items-center rounded-full border border-line/60 bg-black/40 text-3xl shadow-inner">
                 ✈️
               </div>
-              <h3 className="display mt-4 text-xl sm:text-2xl text-paper">Your Messages</h3>
+              <h3 className="display mt-4 text-xl sm:text-2xl text-paper">
+                Your Messages
+              </h3>
               <p className="mt-2 max-w-sm text-xs leading-relaxed text-dim">
                 Directly share anime recommendations with posters, debate panels, and chat with community members.
               </p>
@@ -1221,20 +1673,4 @@ export function Messenger({
       </div>
     </div>
   );
-}
-
-function formatTimeAgo(dateString: string): string {
-  const diff = Date.now() - new Date(dateString).getTime();
-  const mins = Math.floor(diff / (1000 * 60));
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  return `${days}d`;
-}
-
-function formatMessageTime(dateString: string): string {
-  const date = new Date(dateString);
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }

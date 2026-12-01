@@ -6,7 +6,6 @@ import { redirect } from "next/navigation";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
-  directMessages,
   follows,
   panelVotes,
   panels,
@@ -691,25 +690,18 @@ export async function sendMessageAction(
 ): Promise<{ ok: boolean; messageId?: number; error?: string }> {
   const user = await getCurrentUser();
   if (!user) return { ok: false, error: "Sign in to send direct messages." };
-  if (user.id === receiverId) return { ok: false, error: "You cannot message yourself." };
 
-  const trimmed = content.trim();
-  if (!trimmed && !titleSlug) {
-    return { ok: false, error: "Message cannot be empty." };
+  const { createDirectMessage } = await import("@/lib/messages-server");
+  const result = await createDirectMessage(user.id, {
+    receiverId,
+    content,
+    titleSlug: titleSlug ?? null,
+  });
+
+  if (!result.ok) {
+    return { ok: false, error: result.error };
   }
-
-  const result = await db
-    .insert(directMessages)
-    .values({
-      senderId: user.id,
-      receiverId,
-      content: trimmed,
-      titleSlug: titleSlug || null,
-      read: false,
-    })
-    .returning({ id: directMessages.id });
-
-  return { ok: true, messageId: result[0]?.id };
+  return { ok: true, messageId: result.message.id };
 }
 
 export async function markMessagesReadAction(
@@ -718,16 +710,7 @@ export async function markMessagesReadAction(
   const user = await getCurrentUser();
   if (!user) return { ok: false };
 
-  await db
-    .update(directMessages)
-    .set({ read: true })
-    .where(
-      and(
-        eq(directMessages.senderId, partnerId),
-        eq(directMessages.receiverId, user.id),
-        eq(directMessages.read, false),
-      ),
-    );
-
+  const { markConversationRead } = await import("@/lib/messages-server");
+  await markConversationRead(user.id, partnerId);
   return { ok: true };
 }

@@ -2,11 +2,17 @@ import { createRealtime } from "@neon/realtime/server";
 import { drizzleAdapter } from "@neon/realtime-drizzle";
 
 export function getRealtimeUrl(): string | null {
-  return (
-    process.env.NEON_REALTIME_URL ??
-    process.env.NEXT_PUBLIC_NEON_REALTIME_URL ??
-    null
-  );
+  const candidates = [
+    process.env.NEON_REALTIME_URL,
+    process.env.NEXT_PUBLIC_NEON_REALTIME_URL,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed && (trimmed.startsWith("wss://") || trimmed.startsWith("ws://"))) {
+      return trimmed;
+    }
+  }
+  return null;
 }
 
 export function hasRealtimeConfig(): boolean {

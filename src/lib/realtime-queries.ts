@@ -1,6 +1,9 @@
-import { and, asc, desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, or } from "drizzle-orm";
 import { db } from "@/db";
 import { directMessages, panels } from "@/db/schema";
+
+export const THREAD_MESSAGE_LIMIT = 150;
+export const INBOX_MESSAGE_LIMIT = 200;
 
 /**
  * NOTE: `@neon/realtime-drizzle`'s `assertResultNamesMatchSelection` requires
@@ -57,7 +60,8 @@ export function buildThreadMessagesLiveQuery(userId: number, partnerId: number) 
         )
       )
     )
-    .orderBy(asc(directMessages.createdAt), asc(directMessages.id));
+    .orderBy(desc(directMessages.createdAt), desc(directMessages.id))
+    .limit(THREAD_MESSAGE_LIMIT);
 }
 
 export function buildInboxMessagesLiveQuery(userId: number) {
@@ -79,7 +83,7 @@ export function buildInboxMessagesLiveQuery(userId: number) {
       )
     )
     .orderBy(desc(directMessages.createdAt), desc(directMessages.id))
-    .limit(200);
+    .limit(INBOX_MESSAGE_LIMIT);
 }
 
 export function buildTitlePanelsLiveQuery(titleId: number) {

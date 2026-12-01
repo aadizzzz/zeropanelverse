@@ -1,397 +1,169 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, desc, eq, ilike, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { directMessages, titles, users } from "@/db/schema";
+import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
-import { broadcastMessage, type LiveMessagePayload } from "@/lib/message-bus";
+import {
+  createDirectMessage,
+  isSameOriginRequest,
+  loadInboxSnapshot,
+  loadPartnerByIdentifier,
+  loadPartnersByIds,
+  loadThreadMessages,
+  markConversationRead,
+  searchMessagePartners,
+} from "@/lib/messages-server";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
+const markReadSchema = z.object({
+  partnerId: z.number().int().positive(),
+});
 
 export async function GET(req: NextRequest) {
   const user = await getCurrentUser();
   if (!user) {
-    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { ok: false, error: "Unauthorized" },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   const { searchParams } = new URL(req.url);
-  const partnerIdParam = searchParams.get("with");
+  const partnerParam = searchParams.get("with");
+  const partnerIdsParam = searchParams.get("partners");
   const searchQuery = (searchParams.get("search") || searchParams.get("q") || "").trim();
 
   try {
-    // -------------------------------------------------------------
-    // Case 1: Specific conversation partner requested (?with=...)
-    // -------------------------------------------------------------
-    if (partnerIdParam) {
-      let partnerId = parseInt(partnerIdParam, 10);
-      let partnerRow: any = null;
-
-      if (isNaN(partnerId)) {
-        // Look up partner by username (case-insensitive)
-        const cleanUsername = (
-          partnerIdParam.startsWith("@") ? partnerIdParam.slice(1) : partnerIdParam
-        ).toLowerCase();
-
-        const found = await db
-          .select({
-            id: users.id,
-            username: users.username,
-            displayName: users.displayName,
-            experienceLevel: users.experienceLevel,
-            avatarGlyph: users.avatarGlyph,
-          })
-          .from(users)
-          .where(eq(users.username, cleanUsername))
-          .limit(1);
-
-        if (!found[0]) {
-          return NextResponse.json({ ok: false, error: "User not found" }, { status: 404 });
-        }
-        partnerRow = found[0];
-        partnerId = partnerRow.id;
-      } else {
-        const found = await db
-          .select({
-            id: users.id,
-            username: users.username,
-            displayName: users.displayName,
-            experienceLevel: users.experienceLevel,
-            avatarGlyph: users.avatarGlyph,
-          })
-          .from(users)
-          .where(eq(users.id, partnerId))
-          .limit(1);
-        partnerRow = found[0] ?? null;
+    if (partnerParam) {
+      const partner = await loadPartnerByIdentifier(partnerParam);
+      if (!partner) {
+        return NextResponse.json(
+          { ok: false, error: "User not found" },
+          { status: 404, headers: NO_STORE_HEADERS }
+        );
       }
 
-      if (!partnerRow) {
-        return NextResponse.json({ ok: false, error: "User not found" }, { status: 404 });
-      }
-
-      // Mark unread messages from this partner as read
-      try {
-        await db
-          .update(directMessages)
-          .set({ read: true })
-          .where(
-            and(
-              eq(directMessages.senderId, partnerId),
-              eq(directMessages.receiverId, user.id),
-              eq(directMessages.read, false),
-            ),
-          );
-      } catch {
-        // Non-blocking
-      }
-
-      // Fetch conversation messages
-      let msgs: any[] = [];
-      try {
-        msgs = await db
-          .select({
-            id: directMessages.id,
-            senderId: directMessages.senderId,
-            receiverId: directMessages.receiverId,
-            content: directMessages.content,
-            titleSlug: directMessages.titleSlug,
-            read: directMessages.read,
-            createdAt: directMessages.createdAt,
-          })
-          .from(directMessages)
-          .where(
-            or(
-              and(eq(directMessages.senderId, user.id), eq(directMessages.receiverId, partnerId)),
-              and(eq(directMessages.senderId, partnerId), eq(directMessages.receiverId, user.id)),
-            ),
-          )
-          .orderBy(directMessages.createdAt);
-      } catch {
-        msgs = [];
-      }
-
-      // If any messages reference an anime title, fetch title details for rich card preview
-      const slugs = Array.from(
-        new Set(msgs.map((m) => m.titleSlug).filter((s): s is string => Boolean(s))),
+      const { messages } = await loadThreadMessages(user.id, partner.id, true);
+      return NextResponse.json(
+        { ok: true, partner, messages },
+        { headers: NO_STORE_HEADERS }
       );
-      let titleMap: Record<string, any> = {};
-      if (slugs.length > 0) {
-        try {
-          const titleRows = await db
-            .select({
-              slug: titles.slug,
-              name: titles.name,
-              accent: titles.accent,
-              accentSoft: titles.accentSoft,
-              format: titles.format,
-              glyph: titles.glyph,
-              texture: titles.texture,
-              year: titles.year,
-              rating: titles.rating,
-            })
-            .from(titles);
-          titleMap = Object.fromEntries(titleRows.map((t) => [t.slug, t]));
-        } catch {}
-      }
-
-      return NextResponse.json({
-        ok: true,
-        partner: partnerRow,
-        messages: msgs.map((m) => ({
-          ...m,
-          titleCard: m.titleSlug ? titleMap[m.titleSlug] : null,
-        })),
-      });
     }
 
-    // -------------------------------------------------------------
-    // Case 2: Live user search in Messenger sidebar (?search=...)
-    // -------------------------------------------------------------
+    if (partnerIdsParam) {
+      const ids = partnerIdsParam
+        .split(",")
+        .map((part) => Number.parseInt(part.trim(), 10))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const partners = await loadPartnersByIds(user.id, ids);
+      return NextResponse.json(
+        { ok: true, partners },
+        { headers: NO_STORE_HEADERS }
+      );
+    }
+
     if (searchQuery) {
-      const cleanQ = searchQuery.startsWith("@") ? searchQuery.slice(1) : searchQuery;
-      const like = `%${searchQuery}%`;
-      const cleanLike = `%${cleanQ}%`;
+      const matchedUsers = await searchMessagePartners(user.id, searchQuery);
+      return NextResponse.json(
+        { ok: true, users: matchedUsers, allUsers: matchedUsers },
+        { headers: NO_STORE_HEADERS }
+      );
+    }
 
-      const matchedUsers = await db
-        .select({
-          id: users.id,
-          username: users.username,
-          displayName: users.displayName,
-          experienceLevel: users.experienceLevel,
-          avatarGlyph: users.avatarGlyph,
-        })
-        .from(users)
-        .where(
-          and(
-            sql`${users.id} <> ${user.id}`,
-            or(
-              ilike(users.username, cleanLike),
-              ilike(users.displayName, like),
-              ilike(users.bio, like),
-            ),
-          ),
-        )
-        .orderBy(asc(users.username))
-        .limit(30);
-
-      return NextResponse.json({
+    const inbox = await loadInboxSnapshot(user.id);
+    return NextResponse.json(
+      {
         ok: true,
-        users: matchedUsers,
-        allUsers: matchedUsers,
-      });
-    }
-
-    // -------------------------------------------------------------
-    // Case 3: Default inbox & available conversation partners
-    // -------------------------------------------------------------
-    let allUserMessages: any[] = [];
-    try {
-      allUserMessages = await db
-        .select({
-          id: directMessages.id,
-          senderId: directMessages.senderId,
-          receiverId: directMessages.receiverId,
-          content: directMessages.content,
-          read: directMessages.read,
-          createdAt: directMessages.createdAt,
-        })
-        .from(directMessages)
-        .where(or(eq(directMessages.senderId, user.id), eq(directMessages.receiverId, user.id)))
-        .orderBy(desc(directMessages.createdAt));
-    } catch {
-      allUserMessages = [];
-    }
-
-    // Determine all conversation partners
-    const partnerLastMsgMap = new Map<number, typeof allUserMessages[0]>();
-    const unreadCountMap = new Map<number, number>();
-
-    for (const msg of allUserMessages) {
-      const partnerId = msg.senderId === user.id ? msg.receiverId : msg.senderId;
-      if (!partnerLastMsgMap.has(partnerId)) {
-        partnerLastMsgMap.set(partnerId, msg);
-      }
-      if (msg.receiverId === user.id && !msg.read) {
-        unreadCountMap.set(partnerId, (unreadCountMap.get(partnerId) ?? 0) + 1);
-      }
-    }
-
-    const partnerIds = Array.from(partnerLastMsgMap.keys());
-    let partnerUsers: any[] = [];
-    if (partnerIds.length > 0) {
-      try {
-        partnerUsers = await db
-          .select({
-            id: users.id,
-            username: users.username,
-            displayName: users.displayName,
-            experienceLevel: users.experienceLevel,
-            avatarGlyph: users.avatarGlyph,
-          })
-          .from(users);
-      } catch {}
-    }
-
-    // Load registered users (up to 100)
-    let allRegisteredUsers: any[] = [];
-    try {
-      allRegisteredUsers = await db
-        .select({
-          id: users.id,
-          username: users.username,
-          displayName: users.displayName,
-          experienceLevel: users.experienceLevel,
-          avatarGlyph: users.avatarGlyph,
-        })
-        .from(users)
-        .where(sql`${users.id} <> ${user.id}`)
-        .orderBy(asc(users.displayName))
-        .limit(100);
-    } catch {
-      allRegisteredUsers = [];
-    }
-
-    // Populate userMap with BOTH registered users and any prior conversation partners
-    const userMap = new Map<number, any>();
-    for (const u of allRegisteredUsers) userMap.set(u.id, u);
-    for (const u of partnerUsers) userMap.set(u.id, u);
-
-    const conversations = partnerIds
-      .map((pId) => {
-        const partner = userMap.get(pId);
-        const lastMsg = partnerLastMsgMap.get(pId);
-        if (!partner || !lastMsg) return null;
-        return {
-          partner,
-          lastMessage: lastMsg.content,
-          lastMessageAt: lastMsg.createdAt,
-          isOutgoing: lastMsg.senderId === user.id,
-          unreadCount: unreadCountMap.get(pId) ?? 0,
-        };
-      })
-      .filter((c): c is NonNullable<typeof c> => c !== null)
-      .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime());
-
-    const totalUnread = Array.from(unreadCountMap.values()).reduce((a, b) => a + b, 0);
-
-    return NextResponse.json({
-      ok: true,
-      totalUnread,
-      conversations,
-      allUsers: allRegisteredUsers,
-    });
-  } catch (err: any) {
+        totalUnread: inbox.totalUnread,
+        conversations: inbox.conversations,
+        allUsers: inbox.allUsers,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
     console.error("GET /api/messages error:", err);
     return NextResponse.json(
-      { ok: false, error: err?.message || "Failed to load messages" },
-      { status: 500 },
+      { ok: false, error: "Failed to load messages" },
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }
 
 export async function POST(req: NextRequest) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden origin" },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+
   const user = await getCurrentUser();
   if (!user) {
-    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { ok: false, error: "Unauthorized" },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
   }
 
   try {
-    const body = await req.json();
-    let { receiverId, receiverUsername, content, titleSlug } = body;
-
-    // Support either receiverId (number) or receiverUsername (string)
-    if ((!receiverId || typeof receiverId !== "number") && receiverUsername) {
-      const cleanUsername = String(receiverUsername)
-        .replace(/^@/, "")
-        .toLowerCase();
-      const userRow = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.username, cleanUsername))
-        .limit(1);
-
-      if (userRow[0]) {
-        receiverId = userRow[0].id;
-      }
+    const body = await req.json().catch(() => null);
+    const result = await createDirectMessage(user.id, body);
+    if (!result.ok) {
+      return NextResponse.json(
+        { ok: false, error: result.error },
+        { status: result.status, headers: NO_STORE_HEADERS }
+      );
     }
-
-    if (!receiverId || typeof receiverId !== "number") {
-      return NextResponse.json({ ok: false, error: "Invalid receiver" }, { status: 400 });
-    }
-
-    if ((!content || !content.trim()) && !titleSlug) {
-      return NextResponse.json({ ok: false, error: "Message cannot be empty" }, { status: 400 });
-    }
-
-    const inserted = await db
-      .insert(directMessages)
-      .values({
-        senderId: user.id,
-        receiverId,
-        content: (content || "").trim(),
-        titleSlug: titleSlug || null,
-        read: false,
-      })
-      .returning({
-        id: directMessages.id,
-        senderId: directMessages.senderId,
-        receiverId: directMessages.receiverId,
-        content: directMessages.content,
-        titleSlug: directMessages.titleSlug,
-        read: directMessages.read,
-        createdAt: directMessages.createdAt,
-        txid: sql<string>`pg_current_xact_id()::text`,
-      });
-
-    const createdWithTx = inserted[0];
-    const { txid, ...createdMsg } = createdWithTx;
-
-    // Look up titleCard if titleSlug exists
-    let titleCard = null;
-    if (createdMsg.titleSlug) {
-      try {
-        const titleRows = await db
-          .select({
-            slug: titles.slug,
-            name: titles.name,
-            accent: titles.accent,
-            accentSoft: titles.accentSoft,
-            format: titles.format,
-            glyph: titles.glyph,
-            texture: titles.texture,
-            year: titles.year,
-            rating: titles.rating,
-          })
-          .from(titles)
-          .where(eq(titles.slug, createdMsg.titleSlug))
-          .limit(1);
-        titleCard = titleRows[0] || null;
-      } catch {}
-    }
-
-    const payload: LiveMessagePayload = {
-      type: "new_message",
-      message: {
-        id: createdMsg.id,
-        senderId: createdMsg.senderId,
-        receiverId: createdMsg.receiverId,
-        content: createdMsg.content,
-        titleSlug: createdMsg.titleSlug,
-        read: createdMsg.read,
-        createdAt: createdMsg.createdAt.toISOString(),
-        titleCard,
-      },
-    };
-
-    // Instant real-time push to receiver and sender (< 30ms latency)
-    try {
-      broadcastMessage(receiverId, payload);
-      broadcastMessage(user.id, payload);
-    } catch (e) {
-      console.warn("Live broadcast error:", e);
-    }
-
-    return NextResponse.json({ ok: true, txid, message: { ...createdMsg, titleCard } });
+    return NextResponse.json(
+      { ok: true, txid: result.txid, message: result.message },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     console.error("POST /api/messages error:", err);
-    return NextResponse.json({ ok: false, error: "Failed to send message" }, { status: 500 });
+    return NextResponse.json(
+      { ok: false, error: "Failed to send message" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden origin" },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json(
+      { ok: false, error: "Unauthorized" },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  try {
+    const body = await req.json().catch(() => null);
+    const parsed = markReadSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid partnerId" },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const result = await markConversationRead(user.id, parsed.data.partnerId);
+    return NextResponse.json(
+      { ok: true, updatedCount: result.updatedCount, txid: result.txid },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    console.error("PATCH /api/messages error:", err);
+    return NextResponse.json(
+      { ok: false, error: "Failed to update read status" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }

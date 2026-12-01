@@ -346,14 +346,18 @@ body:has([data-messenger-root]) footer {
 }
 
 @media (max-width: 1023px) {
+  html.messenger-chat-active,
   body.messenger-chat-active,
+  html:has([data-chat-active="true"]),
   body:has([data-chat-active="true"]) {
     overflow: hidden !important;
-    position: fixed !important;
-    width: 100% !important;
-    height: 100% !important;
-    touch-action: none;
-    -webkit-overflow-scrolling: auto;
+    overscroll-behavior: none !important;
+  }
+
+  [data-messenger-root] input,
+  [data-messenger-root] textarea {
+    font-size: 16px !important;
+    line-height: 1.35;
   }
 
   body.messenger-chat-active nav,

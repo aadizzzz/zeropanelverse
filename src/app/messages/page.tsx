@@ -1,14 +1,19 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { asc, sql } from "drizzle-orm";
+import { asc } from "drizzle-orm";
 import { db } from "@/db";
-import { titles, users } from "@/db/schema";
+import { titles } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { ensureSeeded } from "@/lib/db-init";
+import {
+  loadInboxSnapshot,
+  loadPartnerByIdentifier,
+  loadThreadMessages,
+} from "@/lib/messages-server";
 import { getRealtime, hasRealtimeConfig } from "@/lib/realtime";
 import {
   buildInboxMessagesLiveQuery,
   buildThreadMessagesLiveQuery,
+  type LiveDirectMessageRow,
 } from "@/lib/realtime-queries";
 import { Messenger } from "@/components/Messenger";
 
@@ -25,8 +30,7 @@ export default async function MessagesPage({
   searchParams: Promise<{ with?: string }>;
 }) {
   await ensureSeeded();
-  const user = await getCurrentUser();
-  const params = await searchParams;
+  const [user, params] = await Promise.all([getCurrentUser(), searchParams]);
 
   if (!user) {
     return (
@@ -77,9 +81,10 @@ export default async function MessagesPage({
     );
   }
 
-  let titleRows: any[] = [];
-  try {
-    titleRows = await db
+  const realtimeEnabled = hasRealtimeConfig();
+
+  const [titleRows, inboxSnapshot, initialPartner] = await Promise.all([
+    db
       .select({
         slug: titles.slug,
         name: titles.name,
@@ -92,53 +97,53 @@ export default async function MessagesPage({
         rating: titles.rating,
       })
       .from(titles)
-      .orderBy(asc(titles.name));
-  } catch {
-    const { seedTitles } = await import("@/lib/seed-data");
-    titleRows = seedTitles.map((t) => ({
-      slug: t.slug,
-      name: t.name,
-      format: t.format,
-      accent: t.accent,
-      accentSoft: t.accentSoft,
-      glyph: t.glyph,
-      texture: t.texture,
-      year: t.year,
-      rating: t.rating,
-    }));
-  }
+      .orderBy(asc(titles.name))
+      .catch(async () => {
+        const { seedTitles } = await import("@/lib/seed-data");
+        return seedTitles.map((t) => ({
+          slug: t.slug,
+          name: t.name,
+          format: t.format,
+          accent: t.accent,
+          accentSoft: t.accentSoft,
+          glyph: t.glyph,
+          texture: t.texture,
+          year: t.year,
+          rating: t.rating,
+        }));
+      }),
+    loadInboxSnapshot(user.id).catch(() => ({
+      totalUnread: 0,
+      conversations: [],
+      allUsers: [],
+      liveInboxRows: [] as LiveDirectMessageRow[],
+    })),
+    params.with ? loadPartnerByIdentifier(params.with).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const initialThreadData = initialPartner
+    ? await loadThreadMessages(user.id, initialPartner.id, true).catch(() => ({
+        messages: [],
+        liveRows: [] as LiveDirectMessageRow[],
+      }))
+    : null;
 
   let initialSealedInbox: unknown = null;
   let initialSealedThread: unknown = null;
-  let initialPartnerId: number | null = null;
-  const realtimeEnabled = hasRealtimeConfig();
 
   if (realtimeEnabled) {
     try {
       const realtime = getRealtime();
-      initialSealedInbox = await realtime.seal({
-        query: buildInboxMessagesLiveQuery(user.id),
-      });
-
-      if (params.with) {
-        const cleanWith = (
-          params.with.startsWith("@") ? params.with.slice(1) : params.with
-        ).toLowerCase();
-        const partnerRows = await db
-          .select({ id: users.id })
-          .from(users)
-          .where(sql`lower(${users.username}) = ${cleanWith}`)
-          .limit(1);
-
-        if (partnerRows[0]) {
-          initialPartnerId = partnerRows[0].id;
-          initialSealedThread = await realtime.seal({
-            query: buildThreadMessagesLiveQuery(user.id, partnerRows[0].id),
-          });
-        }
-      }
+      const [sealedInbox, sealedThread] = await Promise.all([
+        realtime.seal({ query: buildInboxMessagesLiveQuery(user.id) }),
+        initialPartner
+          ? realtime.seal({ query: buildThreadMessagesLiveQuery(user.id, initialPartner.id) })
+          : Promise.resolve(null),
+      ]);
+      initialSealedInbox = sealedInbox;
+      initialSealedThread = sealedThread;
     } catch {
-      // Fall back to client live query fetch via /api/messages/live
+      // Fall back cleanly to client seal endpoint (/api/messages/live)
     }
   }
 
@@ -150,7 +155,12 @@ export default async function MessagesPage({
       realtimeEnabled={realtimeEnabled}
       initialSealedInbox={initialSealedInbox}
       initialSealedThread={initialSealedThread}
-      initialPartnerId={initialPartnerId}
+      initialPartner={initialPartner}
+      initialConversations={inboxSnapshot.conversations}
+      initialUsers={inboxSnapshot.allUsers}
+      initialMessages={initialThreadData?.messages ?? []}
+      initialInboxLiveRows={inboxSnapshot.liveInboxRows}
+      initialThreadLiveRows={initialThreadData?.liveRows ?? null}
     />
   );
 }

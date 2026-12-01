@@ -1,5 +1,6 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -240,19 +241,35 @@ export const follows = pgTable(
   (table) => [unique("follows_unique").on(table.followerId, table.followingId)],
 );
 
-export const directMessages = pgTable("direct_messages", {
-  id: serial("id").primaryKey(),
-  senderId: integer("sender_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  receiverId: integer("receiver_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  content: text("content").notNull(),
-  titleSlug: varchar("title_slug", { length: 120 }),
-  read: boolean("read").default(false).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const directMessages = pgTable(
+  "direct_messages",
+  {
+    id: serial("id").primaryKey(),
+    senderId: integer("sender_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    receiverId: integer("receiver_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    content: text("content").notNull(),
+    titleSlug: varchar("title_slug", { length: 120 }),
+    read: boolean("read").default(false).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("direct_messages_sender_receiver_created_idx").on(
+      table.senderId,
+      table.receiverId,
+      table.createdAt,
+    ),
+    index("direct_messages_receiver_sender_created_idx").on(
+      table.receiverId,
+      table.senderId,
+      table.createdAt,
+    ),
+    index("direct_messages_unread_idx").on(table.receiverId, table.read, table.senderId),
+  ],
+);
 
 export type User = typeof users.$inferSelect;
 export type TitleRow = typeof titles.$inferSelect;
